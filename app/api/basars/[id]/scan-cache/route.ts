@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../../../lib/prisma';
 import { requireCashier } from '../../../../lib/apiAuth';
 import { requireBasarAccess } from '../../../../lib/basarAccess';
+import { participatingBasarSellerWhere } from '../../../../lib/participation';
 import crypto from 'crypto';
 
 // GET /api/basars/:id/scan-cache – minimal projection of all AVAILABLE+SOLD articles for a
@@ -26,19 +27,35 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const denied = await requireBasarAccess(authResult.auth, basarId);
     if (denied) return denied;
 
+    // Nur Artikel angemeldeter Verkäufer: die anderen bucht POST /sales nicht, offline
+    // würden sie sonst erst beim Sync abgelehnt, wenn das Geld schon kassiert ist.
     const where: Prisma.ArticleWhereInput = {
-      basarSeller: { basarId },
+      basarSeller: { basarId, ...participatingBasarSellerWhere },
       status: { in: ['AVAILABLE', 'SOLD'] },
     };
 
-    // Cheap aggregate to compute an ETag without pulling every row when nothing changed.
-    const agg = await prisma.article.aggregate({
-      where,
-      _count: { _all: true },
-      _max: { createdAt: true, soldAt: true },
-    });
+    // Cheap aggregates to compute an ETag without pulling every row when nothing changed.
+    // A storno sets the article back to AVAILABLE with soldAt null: the total count and the
+    // newest createdAt/soldAt stay the same unless it was the newest sale. The SOLD count and
+    // the newest cancelledAt catch it, also when a storno and a backdated offline sale
+    // (soldAt from the device) cancel each other out in the SOLD count.
+    const [agg, soldCount, saleAgg] = await Promise.all([
+      prisma.article.aggregate({
+        where,
+        _count: { _all: true },
+        _max: { createdAt: true, soldAt: true },
+      }),
+      prisma.article.count({ where: { ...where, status: 'SOLD' } }),
+      prisma.sale.aggregate({ where: { basarId }, _max: { cancelledAt: true } }),
+    ]);
 
-    const etagSource = `${agg._count._all}-${agg._max.createdAt?.getTime() ?? 0}-${agg._max.soldAt?.getTime() ?? 0}`;
+    const etagSource = [
+      agg._count._all,
+      soldCount,
+      agg._max.createdAt?.getTime() ?? 0,
+      agg._max.soldAt?.getTime() ?? 0,
+      saleAgg._max.cancelledAt?.getTime() ?? 0,
+    ].join('-');
     const etag = `"${crypto.createHash('sha1').update(etagSource).digest('hex')}"`;
 
     const ifNoneMatch = request.headers.get('if-none-match');

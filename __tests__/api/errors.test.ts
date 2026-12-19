@@ -12,6 +12,13 @@ vi.mock('@/app/lib/rateLimit', () => ({ rateLimit: rateLimitMock }));
 const recordErrorMock = vi.hoisted(() => vi.fn());
 vi.mock('@/app/lib/errorLog', () => ({ recordError: recordErrorMock }));
 
+/** Führt den Rückruf sofort aus, wie mit Request-Kontext; einzelne Tests sammeln ihn nur ein. */
+const afterMock = vi.hoisted(() => vi.fn());
+vi.mock('next/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/server')>()),
+  after: afterMock,
+}));
+
 import { POST } from '@/app/api/errors/route';
 
 function makeRequest(body: unknown, headers: Record<string, string> = {}) {
@@ -28,6 +35,23 @@ describe('POST /api/errors', () => {
     cookiesGetMock.mockReturnValue(undefined);
     rateLimitMock.mockResolvedValue(true);
     recordErrorMock.mockResolvedValue(undefined);
+    afterMock.mockImplementation((fn: () => unknown) => { fn(); });
+  });
+
+  // recordError schreibt die Zeile und stellt gegebenenfalls die Alarmmail per SMTP zu. Die
+  // Antwort an eine ohnehin kaputte Seite darf darauf nicht warten.
+  it('antwortet, bevor die Meldung gespeichert und ein Alarm zugestellt ist', async () => {
+    afterMock.mockImplementation(() => {});
+
+    const res = await POST(makeRequest({ message: 'kaputt', route: '/login' }));
+
+    expect(res.status).toBe(204);
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    expect(recordErrorMock).not.toHaveBeenCalled();
+    await afterMock.mock.calls[0][0]();
+    expect(recordErrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'CLIENT', message: 'kaputt', route: '/login' })
+    );
   });
 
   it('rejects a report without a message', async () => {
@@ -114,10 +138,25 @@ describe('POST /api/errors', () => {
     expect(recordErrorMock).not.toHaveBeenCalled();
   });
 
-  it('answers 500 on an unparsable body instead of throwing', async () => {
+  // Die Route steht offen: ein unlesbarer Body ist ein Fehler des Melders (400) und darf über
+  // console.error keine SERVER-Zeile schreiben und keinen SERVER-Alarm verbrauchen.
+  it('answers 400 on an unparsable body and logs no server error', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     const res = await POST(makeRequest('kein json'));
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
     expect(recordErrorMock).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  // Ein Gerät mit altem Seitenstand im Cache meldet den Pfad noch mit dem Reset-Token.
+  it('ersetzt das Reset-Token im gemeldeten Pfad auch auf dem Server', async () => {
+    await POST(makeRequest({ message: 'kaputt', route: '/password-reset/abc123' }));
+
+    expect(recordErrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ route: '/password-reset/[token]' })
+    );
   });
 });

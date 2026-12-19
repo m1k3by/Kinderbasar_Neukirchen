@@ -34,7 +34,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
           },
         },
       },
-      orderBy: [{ cancelledAt: 'desc' }, { soldAt: 'desc' }],
+      orderBy: [{ cancelledAt: { sort: 'desc', nulls: 'last' } }, { soldAt: 'desc' }],
     });
 
     const cancellations = sales.map((s) => ({

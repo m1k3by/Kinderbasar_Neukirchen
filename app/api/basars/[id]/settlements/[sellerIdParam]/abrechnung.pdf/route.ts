@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { requireAuth } from '../../../../../../lib/apiAuth';
 import { requireBasarAccess } from '../../../../../../lib/basarAccess';
-import { buildSettlementPdf, pdfResponse, slug, type SettlementPdfArticle } from '../../../../../../lib/settlementPdf';
+import { buildSettlementPdf, buildSettlementPdfData, pdfResponse, slug } from '../../../../../../lib/settlementPdf';
 
 // Abrechnungs-PDF wird serverseitig erzeugt, damit das Ergebnis auf jedem Gerät identisch
 // ist – siehe CLAUDE.md, Abschnitt "PDF & Druck". Ersetzt die beiden früheren
@@ -59,27 +59,7 @@ export async function GET(
       return NextResponse.json({ error: 'Für diesen Verkäufer wurde noch keine Abrechnung erzeugt' }, { status: 409 });
     }
 
-    const articles: SettlementPdfArticle[] = basarSeller.articles.map(a => ({
-      title: a.title,
-      sizeLabel: a.sizeLabel,
-      price: Number(a.price),
-      status: a.status,
-      soldAt: a.soldAt ? a.soldAt.toISOString() : null,
-    }));
-
-    const doc = buildSettlementPdf({
-      basarTitle: basar.title,
-      // Persönlicher Satz, falls gesetzt – mit ihm rechnet POST /settlements.
-      commissionPercent: Number(basarSeller.commissionOverride ?? basar.commissionPercent),
-      sellerNr: basarSeller.seller.sellerId,
-      sellerName: `${basarSeller.seller.firstName} ${basarSeller.seller.lastName}`,
-      generatedAt: basarSeller.settlement.generatedAt.toISOString(),
-      grossRevenue: Number(basarSeller.settlement.grossRevenue),
-      commissionAmount: Number(basarSeller.settlement.commissionAmount),
-      entryFeeAmount: Number(basarSeller.settlement.entryFeeAmount),
-      netPayout: Number(basarSeller.settlement.netPayout),
-      articles,
-    });
+    const doc = buildSettlementPdf(buildSettlementPdfData(basar, basarSeller, basarSeller.settlement));
 
     return pdfResponse(
       doc.output('arraybuffer'),

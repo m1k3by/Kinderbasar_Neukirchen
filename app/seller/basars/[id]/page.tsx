@@ -7,6 +7,7 @@ import Header from '../../../components/Header';
 import { getNavLinks } from '../../../lib/navLinks';
 import { formatArticleLimit, maxArticlesFor } from '../../../lib/articleLimits';
 import { settlementAmounts } from '../../../lib/payout';
+import { fmt, fmtPercent } from '../../../lib/money';
 
 interface Article {
   id: string;
@@ -52,8 +53,6 @@ interface Settlement {
   netPayout: number;
 }
 
-const fmt = (n: number) => n.toFixed(2).replace('.', ',');
-
 export default function SellerBasarDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id: basarId } = use(params);
   const router = useRouter();
@@ -65,6 +64,9 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
   const [basarSeller, setBasarSeller] = useState<BasarSeller | null>(null);
   const [settlement, setSettlement] = useState<Settlement | null>(null);
   const [loading, setLoading] = useState(true);
+  // Fehlgeschlagene Abfragen zeigen einen Fehler, nicht "nicht gefunden" oder "keine Artikel".
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [settlementLoadFailed, setSettlementLoadFailed] = useState(false);
   const [message, setMessage] = useState('');
   const [messageOk, setMessageOk] = useState(true);
   const [isEmployee, setIsEmployee] = useState(false);
@@ -98,6 +100,7 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
 
   async function loadAll() {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const [basarRes, articlesRes, meRes] = await Promise.all([
         fetch(`/api/basars/${basarId}`),
@@ -109,6 +112,8 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
       if (basarRes.ok) {
         basarData = await basarRes.json();
         setBasar(basarData);
+      } else if (basarRes.status !== 404) {
+        setLoadFailed(true);
       }
 
       // CLOSED basars are viewable (read-only settlement/archive) – no redirect
@@ -117,6 +122,8 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
         const data = await articlesRes.json();
         setArticles(data.articles ?? []);
         setBasarSeller(data.basarSeller ?? null);
+      } else if (basarRes.ok) {
+        setLoadFailed(true);
       }
       const isActiveParticipant = basarData?.myParticipation?.isActive ?? false;
       setActiveSellerStatus(isActiveParticipant);
@@ -129,6 +136,8 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
           setIsCashier(me.isCashier || false);
         }
       }
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -137,9 +146,12 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
   // Re-check settlement once basar info is loaded
   useEffect(() => {
     if (basar?.status === 'CLOSED' && sellerId) {
+      setSettlementLoadFailed(false);
+      // 404 = nicht in diesem Basar, also keine Abrechnung; jede andere Ablehnung ist ein Fehler.
       fetch(`/api/basars/${basarId}/settlements/${sellerId}`)
-        .then(r => r.ok ? r.json() : null)
-        .then(data => { if (data) setSettlement(data.basarSeller?.settlement ?? null); });
+        .then(r => r.ok ? r.json() : r.status === 404 ? null : Promise.reject(new Error(`settlements: ${r.status}`)))
+        .then(data => { if (data) setSettlement(data.basarSeller?.settlement ?? null); })
+        .catch(() => setSettlementLoadFailed(true));
     }
   }, [basar?.status, sellerId, basarId]);
 
@@ -201,7 +213,9 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
   if (!basar) return (
     <div className="min-h-screen bg-gray-50">
       <Header links={getNavLinks({ role: isEmployee ? 'employee' : 'seller', isEmployee, isCashier }, 'verkaeufer')} />
-      <div className="text-center py-20 text-red-500">Basar nicht gefunden</div>
+      <div className="text-center py-20 text-red-500">
+        {loadFailed ? 'Basar konnte nicht geladen werden – bitte Seite neu laden' : 'Basar nicht gefunden'}
+      </div>
     </div>
   );
 
@@ -276,8 +290,8 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
             {basar.location && ` · ${basar.location}`}
           </p>
           <p className="text-sm text-gray-500 mt-1">
-            {Number(basar.commissionPercent).toFixed(0)}% Provision · Max. {formatArticleLimit(maxArticles)} Artikel
-            {Number(basar.entryFee) > 0 && ` · ${fmt(Number(basar.entryFee))} € Teilnahmegebühr`}
+            {fmtPercent(Number(basar.commissionPercent))} Provision · Max. {formatArticleLimit(maxArticles)} Artikel
+            {Number(basar.entryFee) > 0 && ` · ${fmt(Number(basar.entryFee))} Teilnahmegebühr`}
           </p>
           {basarSeller && (
             <div className="mt-2 inline-flex items-center gap-2 bg-yellow-50 px-3 py-1.5 rounded-lg text-sm font-semibold text-gray-700">
@@ -302,6 +316,17 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
             <strong>Hinweis:</strong> Du bist für diesen Basar aktuell nicht als Teilnehmer angemeldet.
             Artikel kannst du trotzdem schon anlegen – damit sie verkauft werden können, melde dich im{' '}
             <Link href="/seller" className="underline font-semibold">Verkäuferbereich</Link> für den Basar an.
+          </div>
+        )}
+
+        {loadFailed && (
+          <div className="mb-4 px-4 py-3 rounded-lg font-medium border bg-red-100 text-red-800 border-red-200">
+            Deine Artikel konnten nicht geladen werden – bitte Seite neu laden.
+          </div>
+        )}
+        {settlementLoadFailed && (
+          <div className="mb-4 px-4 py-3 rounded-lg font-medium border bg-red-100 text-red-800 border-red-200">
+            Deine Abrechnung konnte nicht geladen werden – bitte Seite neu laden.
           </div>
         )}
 
@@ -332,17 +357,17 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
                 <div className="text-xs text-gray-500">Verkauft</div>
               </div>
               <div className="text-center bg-blue-50 rounded-lg p-3">
-                <div className="text-xl sm:text-2xl font-bold text-blue-600 whitespace-nowrap">{fmt(soldRevenue)} €</div>
+                <div className="text-xl sm:text-2xl font-bold text-blue-600 whitespace-nowrap">{fmt(soldRevenue)}</div>
                 <div className="text-xs text-gray-500">Erlös bisher</div>
               </div>
               <div className="text-center bg-emerald-50 rounded-lg p-3 ring-1 ring-emerald-200">
-                <div className="text-xl sm:text-2xl font-bold text-emerald-700 whitespace-nowrap">{fmt(payoutPreview.netPayout)} €</div>
+                <div className="text-xl sm:text-2xl font-bold text-emerald-700 whitespace-nowrap">{fmt(payoutPreview.netPayout)}</div>
                 <div className="text-xs text-gray-500">Auszahlung</div>
               </div>
             </div>
             <p className="text-xs text-gray-500 mt-3">
-              Auszahlung = Erlös abzüglich {fmt(commissionPercent).replace(/,00$/, '')} % Provision
-              {Number(basar.entryFee) > 0 && ` und ${fmt(Number(basar.entryFee))} € Teilnahmegebühr`},
+              Auszahlung = Erlös abzüglich {fmtPercent(commissionPercent)} Provision
+              {Number(basar.entryFee) > 0 && ` und ${fmt(Number(basar.entryFee))} Teilnahmegebühr`},
               auf 10 Cent gerundet. Stand jetzt – verbindlich ist die Abrechnung nach dem Basar.
             </p>
           </div>
@@ -364,10 +389,10 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
               </a>
             </div>
             <div className="space-y-2 text-sm">
-              <div className="flex justify-between"><span className="text-gray-600">Verkaufserlös</span><span className="font-medium">{fmt(Number(settlement.grossRevenue))} €</span></div>
-              <div className="flex justify-between"><span className="text-gray-600">Provision ({commissionPercent}%)</span><span className="font-medium text-orange-600">– {fmt(Number(settlement.commissionAmount))} €</span></div>
+              <div className="flex justify-between"><span className="text-gray-600">Verkaufserlös</span><span className="font-medium">{fmt(Number(settlement.grossRevenue))}</span></div>
+              <div className="flex justify-between"><span className="text-gray-600">Provision ({fmtPercent(commissionPercent)})</span><span className="font-medium text-orange-600">– {fmt(Number(settlement.commissionAmount))}</span></div>
               {Number(settlement.entryFeeAmount) > 0 && (
-                <div className="flex justify-between"><span className="text-gray-600">Teilnahmegebühr</span><span className="font-medium text-orange-600">– {fmt(Number(settlement.entryFeeAmount))} €</span></div>
+                <div className="flex justify-between"><span className="text-gray-600">Teilnahmegebühr</span><span className="font-medium text-orange-600">– {fmt(Number(settlement.entryFeeAmount))}</span></div>
               )}
               {/* Wie im PDF: der Auszahlbetrag ist auf 10 Cent gerundet, deshalb das exakte
                   Ergebnis daneben – sonst scheint die Spalte darüber falsch zu rechnen. */}
@@ -375,11 +400,11 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
                 Number(settlement.grossRevenue) - Number(settlement.commissionAmount)
                   - Number(settlement.entryFeeAmount) - Number(settlement.netPayout)
               ) >= 0.005 && (
-                <div className="flex justify-between"><span className="text-gray-600">Ergebnis</span><span className="font-medium">{fmt(Math.max(0, Number(settlement.grossRevenue) - Number(settlement.commissionAmount) - Number(settlement.entryFeeAmount)))} €</span></div>
+                <div className="flex justify-between"><span className="text-gray-600">Ergebnis</span><span className="font-medium">{fmt(Math.max(0, Number(settlement.grossRevenue) - Number(settlement.commissionAmount) - Number(settlement.entryFeeAmount)))}</span></div>
               )}
               <div className="border-t border-gray-200 pt-2 flex justify-between items-center">
                 <span className="font-bold text-gray-800 text-base">Auszahlung</span>
-                <span className="text-2xl font-extrabold text-green-600">{fmt(Number(settlement.netPayout))} €</span>
+                <span className="text-2xl font-extrabold text-green-600">{fmt(Number(settlement.netPayout))}</span>
               </div>
             </div>
           </div>
@@ -458,7 +483,7 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
                       {article.gender && (
                         <span className="inline-block mr-1 px-1.5 py-0.5 rounded text-xs font-semibold bg-blue-50 text-blue-600">{article.gender}</span>
                       )}
-                      {fmt(Number(article.price))} €
+                      {fmt(Number(article.price))}
                       {article.status === 'SOLD' && article.soldAt && (
                         <span className="ml-1 text-gray-400">· verkauft {new Date(article.soldAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}</span>
                       )}
@@ -488,7 +513,7 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
           </div>
         )}
 
-        {articles.length === 0 && canAddArticles && (
+        {articles.length === 0 && canAddArticles && !loadFailed && (
           <div className="text-center py-12 text-gray-400">
             Noch keine Artikel in diesem Basar. Lege sie oben über „Meine Artikel“ an.
           </div>
@@ -591,7 +616,7 @@ export default function SellerBasarDetailPage({ params }: { params: Promise<{ id
                         <div className="flex-1 min-w-0">
                           <span className="font-medium text-sm text-gray-800 truncate block">{a.title}</span>
                           <span className="text-xs text-gray-500">
-                            {a.sizeLabel && `Größe: ${a.sizeLabel} · `}{fmt(Number(a.price))} €
+                            {a.sizeLabel && `Größe: ${a.sizeLabel} · `}{fmt(Number(a.price))}
                             {a.status === 'SOLD' && ' · verkauft'}
                           </span>
                         </div>

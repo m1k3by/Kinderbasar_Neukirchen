@@ -5,6 +5,16 @@ import { participationPayload } from '../../lib/participation';
 import { buildBasarData } from '../../lib/basarPayload';
 import { visibleBasarWhere } from '../../lib/basarAccess';
 
+const MAX_LIMIT = 100;
+
+/** Missing → fallback. Anything but digits, or 0 → null. */
+function parsePositiveInt(value: string | null, fallback: number): number | null {
+  if (value === null) return fallback;
+  if (!/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return parsed >= 1 ? parsed : null;
+}
+
 // GET /api/basars – list all basars (any logged-in user)
 export async function GET(request: Request) {
   try {
@@ -13,15 +23,26 @@ export async function GET(request: Request) {
     const { auth } = authResult;
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '50');
+    const page = parsePositiveInt(searchParams.get('page'), 1);
+    const limit = parsePositiveInt(searchParams.get('limit'), 50);
+    if (page === null || limit === null || limit > MAX_LIMIT) {
+      return NextResponse.json(
+        { error: `page und limit müssen ganze Zahlen ab 1 sein, limit höchstens ${MAX_LIMIT}` },
+        { status: 400 }
+      );
+    }
     const skip = (page - 1) * limit;
 
     const archived = searchParams.get('archived') === 'true';
     // Testbasare nur für Admin und Eingeladene (app/lib/basarAccess.ts). Für alle anderen
     // Basare ist das ein Nichts-Filter: { isTest: false } trifft sie alle wie bisher.
-    const where = { isArchived: archived, ...visibleBasarWhere(auth) };
     const isAdmin = auth.role === 'admin';
+    // Ein Entwurf trägt Termine, Gebühr und Provision, bevor sie feststehen: nur für den Admin.
+    const where = {
+      isArchived: archived,
+      ...(isAdmin ? {} : { status: { not: 'DRAFT' as const } }),
+      ...visibleBasarWhere(auth),
+    };
 
     const [rows, total, me] = await Promise.all([
       prisma.basar.findMany({

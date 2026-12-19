@@ -6,7 +6,8 @@ import { maxArticlesFor } from '../../../../../lib/articleLimits';
 
 // POST /api/basars/:id/articles/import
 // Body: { sellerArticleIds: string[] }
-// Imports archive articles into the current basar (creates new Article rows with fresh QR codes).
+// Imports archive articles into the current basar (creates new Article rows that keep the
+// archive QR code, so printed labels stay valid; a new code only when the archive row has none).
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -72,9 +73,10 @@ export async function POST(
 
       const currentCount = await tx.article.count({ where: { basarSellerId: basarSeller.id } });
 
-      // Filter: only articles owned by this seller and not already in this basar
+      // Filter: only articles owned by this seller, never sold in any basar (same rule as
+      // soldPreviously in GET /api/seller-articles) and not already in this basar
       const archiveItems = await tx.sellerArticle.findMany({
-        where: { id: { in: sellerArticleIds }, sellerId },
+        where: { id: { in: sellerArticleIds }, sellerId, articles: { none: { status: 'SOLD' } } },
         include: {
           articles: {
             where: { basarSeller: { basarId } },
@@ -84,7 +86,9 @@ export async function POST(
       });
       const toImport = archiveItems.filter((sa) => sa.articles.length === 0);
 
-      if (toImport.length === 0) return { error: 'Alle gewählten Artikel sind bereits in diesem Basar' } as const;
+      if (toImport.length === 0) {
+        return { error: 'Keiner der gewählten Artikel ist übernehmbar: bereits in diesem Basar oder schon verkauft' } as const;
+      }
       if (currentCount + toImport.length > maxArticles) {
         return {
           error: `Zu viele Artikel. Noch ${maxArticles - currentCount} Plätze frei, du versuchst ${toImport.length} zu importieren.`,

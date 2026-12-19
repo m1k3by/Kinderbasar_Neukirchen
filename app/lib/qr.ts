@@ -5,7 +5,7 @@ export const generateQR = async (text: string) => {
   try {
     return await QRCode.toDataURL(text);
   } catch (err) {
-    console.error(err);
+    console.error('generateQR error:', err);
     throw new Error('Failed to generate QR code');
   }
 };
@@ -36,7 +36,7 @@ export const generateBarcode = async (text: string): Promise<string> => {
     // Convert buffer to base64 data URL
     return `data:image/png;base64,${png.toString('base64')}`;
   } catch (err) {
-    console.error(err);
+    console.error('generateBarcode error:', err);
     throw new Error('Failed to generate barcode');
   }
 };

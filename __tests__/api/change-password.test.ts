@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { sellerToken, adminToken } from '../helpers/tokens';
+import jwt from 'jsonwebtoken';
+import { sellerToken, adminToken, sellerTokenIssuedHourAgo, ACCOUNT_CREATED_AT } from '../helpers/tokens';
 
 const cookiesGetMock = vi.hoisted(() => vi.fn());
 vi.mock('next/headers', () => ({
@@ -51,10 +52,10 @@ describe('POST /api/change-password', () => {
   });
 
   it('ändert das eigene Passwort, ein fremdes sellerId im Body wird ignoriert', async () => {
-    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'a@b.de' });
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'a@b.de', createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ sellerId: 1234 });
 
-    const res = await POST(makeRequest({ sellerId: '5678', newPassword: 'mynewpass' }));
+    const res = await POST(makeRequest({ sellerId: '5678', newPassword: 'mynewpass1' }));
 
     expect(res.status).toBe(200);
     expect(prismaMock.seller.findUnique.mock.calls[0][0]).toEqual({ where: { sellerId: 1234 } });
@@ -71,35 +72,75 @@ describe('POST /api/change-password', () => {
     expect(prismaMock.seller.update).not.toHaveBeenCalled();
   });
 
-  it('returns 400 when password is too short (< 6 chars)', async () => {
-    const res = await POST(makeRequest({ newPassword: 'abc' }));
+  it('400 für eine Zahl als Passwort – nichts geschrieben', async () => {
+    const res = await POST(makeRequest({ newPassword: 1234567890 }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toMatch(/6/);
+    expect(bcryptHashMock).not.toHaveBeenCalled();
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
+  });
+
+  it('400 für 9 Zeichen – Mindestlänge aus app/lib/password.ts', async () => {
+    const res = await POST(makeRequest({ newPassword: 'a'.repeat(9) }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Das Passwort muss mindestens 10 Zeichen lang sein');
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
+  });
+
+  it('400 für 73 Byte – bcrypt schnitte den Rest still ab', async () => {
+    const res = await POST(makeRequest({ newPassword: 'a'.repeat(73) }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/72 Byte/);
+    expect(bcryptHashMock).not.toHaveBeenCalled();
     expect(prismaMock.seller.update).not.toHaveBeenCalled();
   });
 
   it('returns 404 when seller not found', async () => {
     prismaMock.seller.findUnique.mockResolvedValue(null);
-    const res = await POST(makeRequest({ newPassword: 'validpass' }));
+    const res = await POST(makeRequest({ newPassword: 'validpass1' }));
     expect(res.status).toBe(404);
     expect(prismaMock.seller.update).not.toHaveBeenCalled();
   });
 
   it('hashes and saves new password on success → 200', async () => {
-    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'a@b.de' });
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'a@b.de', createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ sellerId: 1234 });
 
-    const res = await POST(makeRequest({ newPassword: 'mynewpass' }));
+    const res = await POST(makeRequest({ newPassword: 'mynewpass1' }));
     const json = await res.json();
 
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
-    expect(bcryptHashMock).toHaveBeenCalledWith('mynewpass', 10);
+    expect(bcryptHashMock).toHaveBeenCalledWith('mynewpass1', 10);
+  });
+
+  // Nummern werden nach dem Löschen neu vergeben. Das Token des gelöschten Vorbesitzers darf
+  // nicht das Passwort des neuen Kontos setzen.
+  it('401 für ein Token, das vor dem Anlegen des Kontos ausgestellt wurde – nichts geschrieben', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerTokenIssuedHourAgo(1234) });
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'neu@example.com', createdAt: new Date() });
+
+    const res = await POST(makeRequest({ newPassword: 'mynewpass1' }));
+
+    expect(res.status).toBe(401);
+    expect(bcryptHashMock).not.toHaveBeenCalled();
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
+  });
+
+  it('401 für ein Token ohne iat – createToken stellt keines aus', async () => {
+    cookiesGetMock.mockReturnValue({
+      value: jwt.sign({ sellerId: 1234, role: 'seller' }, process.env.JWT_SECRET!, { noTimestamp: true }),
+    });
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'a@b.de', createdAt: ACCOUNT_CREATED_AT });
+
+    const res = await POST(makeRequest({ newPassword: 'mynewpass1' }));
+
+    expect(res.status).toBe(401);
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
   });
 
   it('returns 500 on unexpected error', async () => {
     prismaMock.seller.findUnique.mockRejectedValue(new Error('DB error'));
-    const res = await POST(makeRequest({ newPassword: 'validpass' }));
+    const res = await POST(makeRequest({ newPassword: 'validpass1' }));
     expect(res.status).toBe(500);
   });
 });

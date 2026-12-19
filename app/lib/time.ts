@@ -1,21 +1,33 @@
-/**
- * German timezone (Europe/Berlin) helpers.
- * MESZ (Sommerzeit): last Sunday in March 02:00 to last Sunday in October 03:00
- * MEZ  (Winterzeit): rest of the year
- */
+/** German timezone (Europe/Berlin) helpers. Die Umstellungsregeln kennt Intl. */
+
+const berlinWallClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Europe/Berlin',
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
+/** Abstand der Berliner Uhr zu UTC in diesem Moment, in Minuten: 60 (MEZ) oder 120 (MESZ). */
+function berlinOffsetMinutes(date: Date): number {
+  const parts = berlinWallClock.formatToParts(date);
+  const partValue = (type: Intl.DateTimeFormatPartTypes): number => {
+    const part = parts.find((p) => p.type === type);
+    if (!part) throw new Error(`Intl lieferte kein ${type} für ${date.toISOString()}`);
+    return Number(part.value);
+  };
+  const wallClockAsUtc = Date.UTC(
+    partValue('year'), partValue('month') - 1, partValue('day'),
+    partValue('hour'), partValue('minute'), partValue('second'),
+  );
+  return Math.round((wallClockAsUtc - date.getTime()) / 60_000);
+}
 
 export function isDST(date: Date): boolean {
-  const year = date.getFullYear();
-
-  const marchLastDay = new Date(Date.UTC(year, 2, 31, 1, 0, 0));
-  const marchLastSunday = new Date(marchLastDay);
-  marchLastSunday.setUTCDate(31 - ((marchLastDay.getUTCDay() || 7) - 1));
-
-  const octoberLastDay = new Date(Date.UTC(year, 9, 31, 1, 0, 0));
-  const octoberLastSunday = new Date(octoberLastDay);
-  octoberLastSunday.setUTCDate(31 - ((octoberLastDay.getUTCDay() || 7) - 1));
-
-  return date >= marchLastSunday && date < octoberLastSunday;
+  return berlinOffsetMinutes(date) === 120;
 }
 
 /** Parse a datetime string (e.g. "2025-11-01T10:00") as Europe/Berlin local time. */
@@ -35,11 +47,13 @@ export function parseAsGermanTime(dateTimeStr: string): Date {
   if (!parts) return new Date(dateTimeStr);
 
   const [, year, month, day, hour, minute] = parts;
-  const testDate = new Date(
-    Date.UTC(parseInt(year), parseInt(month) - 1, parseInt(day), parseInt(hour), parseInt(minute))
-  );
-
-  const offset = isDST(testDate) ? '+02:00' : '+01:00';
+  const wallClockAsUtc = Date.UTC(parseInt(year), parseInt(month) - 1, parseInt(day), parseInt(hour), parseInt(minute));
+  // Der Abstand gilt für den Moment, nicht für die Uhrzeit: erst schätzen, dann am geschätzten
+  // Moment nachschlagen. Eine Uhrzeit, die es im März nicht gibt, landet so eine Stunde später;
+  // eine, die es im Oktober zweimal gibt, als die zweite (MEZ).
+  const estimatedOffsetMinutes = berlinOffsetMinutes(new Date(wallClockAsUtc));
+  const offsetMinutes = berlinOffsetMinutes(new Date(wallClockAsUtc - estimatedOffsetMinutes * 60_000));
+  const offset = `+${String(offsetMinutes / 60).padStart(2, '0')}:00`;
   return new Date(dateTimeStr + offset);
 }
 
@@ -109,6 +123,5 @@ function shiftToGermanTime(value: Date | string | null | undefined): Date | null
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (isNaN(date.getTime())) return null;
-  const offsetMinutes = isDST(date) ? 120 : 60;
-  return new Date(date.getTime() + offsetMinutes * 60_000);
+  return new Date(date.getTime() + berlinOffsetMinutes(date) * 60_000);
 }

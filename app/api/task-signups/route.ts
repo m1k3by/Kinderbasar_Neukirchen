@@ -3,11 +3,7 @@ import { prisma } from '../../lib/prisma';
 import { requireAuth } from '../../lib/apiAuth';
 import { requireBasarAccess } from '../../lib/basarAccess';
 import { shiftsOverlap } from '../../lib/time';
-
-function parseSellerId(value: unknown): number | null {
-  const num = typeof value === 'string' ? parseInt(value, 10) : (value as number);
-  return typeof num === 'number' && !isNaN(num) ? num : null;
-}
+import { parseSellerId } from '../../lib/sellerIdInput';
 
 export async function POST(req: NextRequest) {
   try {
@@ -48,25 +44,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Prüfen ob bereits angemeldet – im *selben* Basar. Dieselbe Schicht in einem anderen
-    // Basar ist eine eigene Anmeldung, deshalb ist basarId Teil des Unique-Keys.
-    const existing = await prisma.taskSignup.findUnique({
-      where: {
-        taskId_sellerId_basarId: {
-          taskId,
-          sellerId: sellerIdInt,
-          basarId,
-        },
-      },
-    });
-
-    if (existing) {
-      return NextResponse.json(
-        { error: 'Bereits für diese Aufgabe angemeldet' },
-        { status: 400 }
-      );
-    }
-
     // Hole die Aufgabe, für die sich der User anmelden will (capacity is re-counted fresh
     // inside the transaction below, so the full signups list isn't needed here)
     const targetTask = await prisma.task.findUnique({
@@ -77,61 +54,74 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Aufgabe nicht gefunden' }, { status: 404 });
     }
 
-    // Prüfen auf zeitliche Überschneidungen mit bereits angemeldeten Aufgaben
-    if (targetTask.timeFrom && targetTask.timeTo) {
-      // Nur Anmeldungen desselben Basars können sich überschneiden – eine Schicht aus
-      // einem vergangenen Basar darf die Eintragung im aktuellen nicht blockieren.
-      const userSignups = await prisma.taskSignup.findMany({
-        where: { sellerId: sellerIdInt, basarId },
-        include: { task: true },
+    // Prüfen und Anmelden in einer Transaktion hinter zwei Zeilensperren (Muster wie
+    // POST /api/basars/[id]/articles). Immer in derselben Reihenfolge, Person vor Aufgabe,
+    // damit sich zwei Anfragen nicht gegenseitig blockieren:
+    // - die Person: Dublette und Überschneidung hängen an ihren Anmeldungen. Ein Doppeltipp
+    //   oder zwei Schichten kurz nacheinander bestanden sonst beide die Prüfung.
+    // - die Aufgabe: zwei gleichzeitige Requests zählen sonst beide, bevor einer geschrieben
+    //   hat, und überbuchen die Kapazität (z. B. wenn die Helferliste öffnet).
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Seller" WHERE "sellerId" = ${sellerIdInt} FOR UPDATE`;
+
+      // Bereits angemeldet – im *selben* Basar. Dieselbe Schicht in einem anderen Basar ist
+      // eine eigene Anmeldung, deshalb ist basarId Teil des Unique-Keys.
+      const existing = await tx.taskSignup.findUnique({
+        where: {
+          taskId_sellerId_basarId: {
+            taskId,
+            sellerId: sellerIdInt,
+            basarId,
+          },
+        },
       });
+      if (existing) return { kind: 'alreadySignedUp' } as const;
 
-      // Prüfe jede Aufgabe auf Überschneidung
-      for (const signup of userSignups) {
-        const existingTask = signup.task;
-
-        // Prüfen: Gleicher Tag und mehr als die erlaubte Kulanz Überschneidung?
-        if (existingTask.day === targetTask.day && shiftsOverlap(targetTask, existingTask)) {
-          return NextResponse.json(
-            {
-              error: `Eintragung nicht möglich! Du hast dich bereits für "${existingTask.title}" (${existingTask.timeFrom} - ${existingTask.timeTo}) am ${existingTask.day} eingetragen.`
-            },
-            { status: 400 }
-          );
-        }
+      if (targetTask.timeFrom && targetTask.timeTo) {
+        // Nur Anmeldungen desselben Basars können sich überschneiden – eine Schicht aus
+        // einem vergangenen Basar darf die Eintragung im aktuellen nicht blockieren.
+        const userSignups = await tx.taskSignup.findMany({
+          where: { sellerId: sellerIdInt, basarId },
+          include: { task: true },
+        });
+        // Gleicher Tag und mehr als die erlaubte Kulanz Überschneidung?
+        const overlapping = userSignups.find(
+          (s) => s.task.day === targetTask.day && shiftsOverlap(targetTask, s.task)
+        );
+        if (overlapping) return { kind: 'overlap', task: overlapping.task } as const;
       }
-    }
 
-    // Prüfen ob noch Platz ist + Anmelden – in einer Transaktion, damit die Kapazität nicht
-    // durch parallele Anfragen überbucht werden kann (z. B. wenn die Helferliste öffnet und
-    // alle gleichzeitig klicken). Der Count wird in der Transaktion neu ausgeführt statt den
-    // oben geladenen targetTask.signups zu verwenden, der zwischen Laden und Schreiben schon
-    // veraltet sein könnte.
-    // Die Transaktion allein genügt dafür nicht: zwei gleichzeitige Requests zählen beide,
-    // bevor einer geschrieben hat. Erst die Zeilensperre auf der Aufgabe lässt den zweiten
-    // warten, bis der erste committet ist (Muster wie POST /api/basars/[id]/articles).
-    const signup = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT 1 FROM "Task" WHERE id = ${taskId} FOR UPDATE`;
       const currentCount = await tx.taskSignup.count({ where: { taskId, basarId } });
-      if (currentCount >= targetTask.capacity) {
-        return null; // signals "full" to the caller
-      }
-      return tx.taskSignup.create({
+      if (currentCount >= targetTask.capacity) return { kind: 'full' } as const;
+
+      const signup = await tx.taskSignup.create({
         data: {
           taskId,
           sellerId: sellerIdInt,
           basarId,
         },
       });
+      return { kind: 'created', signup } as const;
     });
 
-    if (!signup) {
+    if (outcome.kind === 'alreadySignedUp') {
+      return NextResponse.json({ error: 'Bereits für diese Aufgabe angemeldet' }, { status: 400 });
+    }
+    if (outcome.kind === 'overlap') {
+      const t = outcome.task;
+      return NextResponse.json(
+        { error: `Eintragung nicht möglich! Du hast dich bereits für "${t.title}" (${t.timeFrom} - ${t.timeTo}) am ${t.day} eingetragen.` },
+        { status: 400 }
+      );
+    }
+    if (outcome.kind === 'full') {
       return NextResponse.json({ error: 'Keine Plätze mehr verfügbar' }, { status: 400 });
     }
 
-    return NextResponse.json({ success: true, signup });
+    return NextResponse.json({ success: true, signup: outcome.signup });
   } catch (error) {
-    console.error('Error creating task signup:', error);
+    console.error('POST /api/task-signups error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Anmelden' },
       { status: 500 }
@@ -179,19 +169,17 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    await prisma.taskSignup.delete({
-      where: {
-        taskId_sellerId_basarId: {
-          taskId,
-          sellerId: sellerIdInt,
-          basarId,
-        },
-      },
+    // deleteMany instead of delete: a second tap finds no row, and delete() would throw (500).
+    const { count } = await prisma.taskSignup.deleteMany({
+      where: { taskId, sellerId: sellerIdInt, basarId },
     });
+    if (count === 0) {
+      return NextResponse.json({ error: 'Anmeldung nicht gefunden' }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('Error deleting task signup:', error);
+    console.error('DELETE /api/task-signups error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Austragen' },
       { status: 500 }

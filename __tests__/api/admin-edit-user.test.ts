@@ -61,6 +61,21 @@ describe('PUT /api/admin/edit-user', () => {
     expect(res.status).toBe(400);
   });
 
+  // !!undefined ist false: ein Body ohne isEmployee stufte einen Mitarbeiter still zum
+  // Verkäufer zurück und nahm das Orga-Kennzeichen mit.
+  it.each([
+    ['fehlt', undefined],
+    ['ist ein String', 'true'],
+    ['ist eine Zahl', 1],
+  ])('400 und nichts geschrieben, wenn isEmployee %s', async (_case, isEmployee) => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, isEmployee: true, isOrga: true });
+    prismaMock.seller.findFirst.mockResolvedValue(null);
+    const res = await PUT(makeRequest({ sellerId: '1234', email: 'max@example.com', firstName: 'Max', lastName: 'Muster', isEmployee }));
+    expect(res.status).toBe(400);
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for invalid email format', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     const res = await PUT(makeRequest({ ...validBody, email: 'not-an-email' }));

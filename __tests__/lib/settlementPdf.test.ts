@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import zlib from 'zlib';
 import {
   buildSettlementPdf,
@@ -242,16 +242,26 @@ describe('buildSettlementPdf – Inhalt', () => {
     expect(occurrences).toBeGreaterThan(1);
   });
 
-  it('schreibt Uhrzeiten für verkaufte Artikel', async () => {
-    const data = baseData();
-    const buf = await pdfBuffer(buildSettlementPdf(data));
-    const content = allContent(buf);
-    // Keine feste Zeitzone annehmen (CI kann von der lokalen Maschine abweichen) – dieselbe
-    // Umrechnung wie im Produktivcode verwenden, statt einen Offset zu raten.
-    const expectedTime = new Date(data.articles[0].soldAt!).toLocaleTimeString('de-DE', {
-      hour: '2-digit',
-      minute: '2-digit',
+  // Vercel läuft in UTC. Die Prozesszeitzone wird deshalb auf UTC gestellt: ohne feste
+  // Zeitzone im Code stünde dann die UTC-Uhrzeit auf dem Blatt.
+  describe('in deutscher Zeit, unabhängig von der Zeitzone des Servers', () => {
+    const originalTz = process.env.TZ;
+    beforeEach(() => { process.env.TZ = 'UTC'; });
+    afterEach(() => { process.env.TZ = originalTz; });
+
+    it('schreibt die Verkaufsuhrzeit in deutscher Zeit (Sommerzeit: UTC+2)', async () => {
+      const data = baseData({
+        articles: [article({ status: 'SOLD', price: 3, soldAt: '2026-08-16T09:15:00.000Z' })],
+      });
+      const content = allContent(await pdfBuffer(buildSettlementPdf(data)));
+      expect(content).toContain('(11:15)');
+      expect(content).not.toContain('(09:15)');
     });
-    expect(content).toContain(expectedTime);
+
+    it('schreibt das Erstelldatum in deutscher Zeit (Silvester 23:30 UTC ist schon Neujahr)', async () => {
+      const data = baseData({ generatedAt: '2026-12-31T23:30:00.000Z' });
+      const content = allContent(await pdfBuffer(buildSettlementPdf(data)));
+      expect(content).toContain('Erstellt: 1.1.2027');
+    });
   });
 });

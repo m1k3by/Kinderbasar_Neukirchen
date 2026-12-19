@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import jwt from 'jsonwebtoken';
-import { adminToken, sellerToken, badToken } from '../helpers/tokens';
+import { adminToken, sellerToken, badToken, sellerTokenIssuedHourAgo, ACCOUNT_CREATED_AT } from '../helpers/tokens';
 
 // ─── next/headers mock ────────────────────────────────────────────────────────
 const cookiesGetMock = vi.hoisted(() => vi.fn());
@@ -65,9 +65,25 @@ describe('PUT /api/me/role', () => {
     expect(prismaMock.seller.update).not.toHaveBeenCalled();
   });
 
+  // Ein frisch ausgestelltes Token hätte ein neues iat und wäre danach überall gültig.
+  it('401 für ein Token, das vor dem Anlegen des Kontos ausgestellt wurde – kein Update, kein neues Token', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerTokenIssuedHourAgo(1460) });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false, createdAt: new Date() });
+
+    const res = await PUT(makeRequest({ isEmployee: true }));
+
+    expect(res.status).toBe(401);
+    expect(prismaMock.seller.findUnique).toHaveBeenCalledWith({
+      where: { sellerId: 1460 },
+      select: { isOrga: true, isCashier: true, createdAt: true },
+    });
+    expect(prismaMock.seller.update).not.toHaveBeenCalled();
+    expect(res.cookies.get('token')).toBeUndefined();
+  });
+
   it('macht den Verkäufer zum Mitarbeiter und rührt isOrga nicht an', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: true, isOrga: false });
 
     const res = await PUT(makeRequest({ isEmployee: true }));
@@ -84,7 +100,7 @@ describe('PUT /api/me/role', () => {
 
   it('neu ausgestelltes Token-Cookie gilt 3 Tage', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: true, isOrga: false });
     const res = await PUT(makeRequest({ isEmployee: true }));
     expect(res.cookies.get('token')?.maxAge).toBe(3 * 24 * 60 * 60);
@@ -92,7 +108,7 @@ describe('PUT /api/me/role', () => {
 
   it('stuft zurück und entfernt dabei das Orga-Kennzeichen', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460, { isEmployee: true }) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: true, isCashier: false });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: true, isCashier: false, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: false, isOrga: false });
 
     const res = await PUT(makeRequest({ isEmployee: false }));
@@ -106,7 +122,7 @@ describe('PUT /api/me/role', () => {
 
   it('nimmt die sellerId aus dem Token, nicht aus dem Body', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: true, isOrga: false });
 
     await PUT(makeRequest({ isEmployee: true, sellerId: 9999 }));
@@ -121,7 +137,7 @@ describe('PUT /api/me/role', () => {
 
   it('stellt das Token mit der neuen Rolle neu aus', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: false, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: true, isOrga: false });
 
     const payload = tokenFrom(await PUT(makeRequest({ isEmployee: true })));
@@ -133,7 +149,7 @@ describe('PUT /api/me/role', () => {
     // dem alten Token fortgeschrieben, verlöre ein Kassierer beim Rollenwechsel still
     // seinen Kassenzugang.
     cookiesGetMock.mockReturnValue({ value: sellerToken(1460, { isEmployee: true }) });
-    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: true });
+    prismaMock.seller.findUnique.mockResolvedValue({ isOrga: false, isCashier: true, createdAt: ACCOUNT_CREATED_AT });
     prismaMock.seller.update.mockResolvedValue({ isEmployee: false, isOrga: false });
 
     const payload = tokenFrom(await PUT(makeRequest({ isEmployee: false })));

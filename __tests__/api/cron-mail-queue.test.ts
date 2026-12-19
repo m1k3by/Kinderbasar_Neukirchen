@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ─── Warteschlangen-Bibliothek mocken ────────────────────────────────────────
 // Geprüft wird die Cron-Route: Autorisierung und Schleifensteuerung. Dass drainMailQueue()
-// richtig versendet, deckt admin-mail-queue.test.ts ab.
+// richtig versendet, deckt __tests__/lib/mailQueue.test.ts ab.
 const drainMock = vi.hoisted(() => vi.fn());
 vi.mock('@/app/lib/mailQueue', () => ({
   drainMailQueue: drainMock,
@@ -16,6 +16,7 @@ vi.mock('@/app/lib/mailQueue', () => ({
 const prismaMock = vi.hoisted(() => ({
   errorLog: { deleteMany: vi.fn() },
   mailQueue: { deleteMany: vi.fn() },
+  chatLog: { deleteMany: vi.fn() },
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
@@ -38,6 +39,7 @@ describe('GET /api/cron/mail-queue', () => {
     vi.clearAllMocks();
     prismaMock.errorLog.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.mailQueue.deleteMany.mockResolvedValue({ count: 0 });
+    prismaMock.chatLog.deleteMany.mockResolvedValue({ count: 0 });
     process.env.CRON_SECRET = SECRET;
   });
   afterEach(() => {
@@ -117,6 +119,17 @@ describe('GET /api/cron/mail-queue', () => {
     const res = await GET(makeRequest(SECRET));
     expect(res.status).toBe(500);
   });
+
+  // Ein Fehler im Versand darf das Aufräumen nicht mitnehmen: sonst bleiben zugestellte
+  // Mails samt Temp-Passwort liegen, solange der Versand scheitert.
+  it('räumt auch auf, wenn der Stapellauf wirft', async () => {
+    drainMock.mockRejectedValue(new Error('SMTP kaputt'));
+    const res = await GET(makeRequest(SECRET));
+    expect(res.status).toBe(500);
+    expect(prismaMock.errorLog.deleteMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.mailQueue.deleteMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.chatLog.deleteMany).toHaveBeenCalledTimes(1);
+  });
 });
 
 // Ohne diesen Lauf gibt es keinen Aufraeumer: ErrorLog waechst mit jedem erfassten Fehler.
@@ -126,6 +139,7 @@ describe('GET /api/cron/mail-queue – Aufräumen des Fehlerprotokolls', () => {
     vi.clearAllMocks();
     prismaMock.errorLog.deleteMany.mockResolvedValue({ count: 4 });
     prismaMock.mailQueue.deleteMany.mockResolvedValue({ count: 0 });
+    prismaMock.chatLog.deleteMany.mockResolvedValue({ count: 0 });
     drainMock.mockResolvedValue(restStapel);
     process.env.CRON_SECRET = SECRET;
   });
@@ -159,6 +173,7 @@ describe('GET /api/cron/mail-queue – Aufräumen zugestellter Mails', () => {
     vi.clearAllMocks();
     prismaMock.errorLog.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.mailQueue.deleteMany.mockResolvedValue({ count: 7 });
+    prismaMock.chatLog.deleteMany.mockResolvedValue({ count: 0 });
     drainMock.mockResolvedValue(restStapel);
     process.env.CRON_SECRET = SECRET;
   });
@@ -187,5 +202,40 @@ describe('GET /api/cron/mail-queue – Aufräumen zugestellter Mails', () => {
     const res = await GET(makeRequest('falsch'));
     expect(res.status).toBe(401);
     expect(prismaMock.mailQueue.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
+// Jede Frage an den Hilfe-Assistenten schreibt eine ChatLog-Zeile. Ohne Aufräumer wächst die
+// Tabelle ohne Grenze und geht mit in jede Sicherung.
+describe('GET /api/cron/mail-queue – Aufräumen des Chat-Protokolls', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.errorLog.deleteMany.mockResolvedValue({ count: 0 });
+    prismaMock.mailQueue.deleteMany.mockResolvedValue({ count: 0 });
+    prismaMock.chatLog.deleteMany.mockResolvedValue({ count: 9 });
+    drainMock.mockResolvedValue(restStapel);
+    process.env.CRON_SECRET = SECRET;
+  });
+  afterEach(() => {
+    delete process.env.CRON_SECRET;
+  });
+
+  it('löscht Chat-Einträge, die älter als 365 Tage sind – und nur die', async () => {
+    const now = Date.UTC(2026, 11, 1, 3, 0, 0);
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const res = await GET(makeRequest(SECRET));
+    dateNowSpy.mockRestore();
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ prunedChatLogs: 9 });
+    expect(prismaMock.chatLog.deleteMany).toHaveBeenCalledWith({
+      where: { createdAt: { lt: new Date(now - 365 * 24 * 60 * 60 * 1000) } },
+    });
+  });
+
+  it('räumt nicht auf, wenn die Autorisierung fehlschlägt', async () => {
+    const res = await GET(makeRequest('falsch'));
+    expect(res.status).toBe(401);
+    expect(prismaMock.chatLog.deleteMany).not.toHaveBeenCalled();
   });
 });

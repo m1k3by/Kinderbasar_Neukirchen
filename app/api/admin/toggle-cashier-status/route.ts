@@ -7,8 +7,10 @@ export async function POST(request: Request) {
     const authResult = await requireAdmin();
     if (authResult.response) return authResult.response;
 
-    const { sellerId } = await request.json();
+    // Zielwert statt Umschalten: ein Doppelklick setzt denselben Wert zweimal.
+    const { sellerId, value } = await request.json();
     if (!sellerId) return NextResponse.json({ error: 'Seller ID fehlt' }, { status: 400 });
+    if (typeof value !== 'boolean') return NextResponse.json({ error: 'value (boolean) ist ein Pflichtfeld' }, { status: 400 });
 
     const seller = await prisma.seller.findUnique({
       where: { sellerId: typeof sellerId === 'string' ? parseInt(sellerId, 10) : sellerId },
@@ -17,15 +19,20 @@ export async function POST(request: Request) {
 
     const updated = await prisma.seller.update({
       where: { sellerId: seller.sellerId },
-      data: { isCashier: !seller.isCashier },
+      data: { isCashier: value },
     });
 
+    // middleware.ts reads isCashier from the token, the cashier API from the database
+    // (requireCashier). A grant reaches the token only at the next login; a revoke blocks
+    // the API at once.
     return NextResponse.json({
-      message: updated.isCashier ? 'Kassierer-Status aktiviert' : 'Kassierer-Status deaktiviert',
+      message: updated.isCashier
+        ? 'Kassierer-Status aktiviert. Die Person muss sich einmal ab- und neu anmelden, bevor sie die Kasse öffnen kann.'
+        : 'Kassierer-Status deaktiviert. Kassieren und Stornieren sind ab sofort gesperrt.',
       isCashier: updated.isCashier,
     });
   } catch (error) {
-    console.error('Error toggling cashier status:', error);
+    console.error('POST /api/admin/toggle-cashier-status error:', error);
     return NextResponse.json({ error: 'Interner Serverfehler' }, { status: 500 });
   }
 }

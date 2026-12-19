@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { requireAdmin } from '../../../../../lib/apiAuth';
+import { isDeregistrationLocked, STATUS_LABELS } from '../../../../../lib/basarStatus';
 
 // POST /api/basars/:id/participation/reset – deaktiviert die Teilnahme aller
 // Verkäufer an genau diesem Basar (admin only). Ersetzt den globalen
@@ -14,6 +15,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id: basarId } = await params;
     const basar = await prisma.basar.findUnique({ where: { id: basarId } });
     if (!basar) return NextResponse.json({ error: 'Basar nicht gefunden' }, { status: 404 });
+    if (isDeregistrationLocked(basar.status)) {
+      return NextResponse.json(
+        { error: `Zurücksetzen der Teilnahme ist im Basar-Status „${STATUS_LABELS[basar.status]}" nicht mehr möglich.` },
+        { status: 409 }
+      );
+    }
 
     const result = await prisma.basarSeller.updateMany({
       where: { basarId, isActive: true },

@@ -37,7 +37,7 @@ export async function GET(
     
     return NextResponse.json({ barcode });
   } catch (error) {
-    console.error('Error generating barcode:', error);
+    console.error('GET /api/sellers/[id]/barcode error:', error);
     return NextResponse.json({ error: 'Failed to generate barcode' }, { status: 500 });
   }
 }

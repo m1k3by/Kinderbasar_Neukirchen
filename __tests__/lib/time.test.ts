@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isDST, parseAsGermanTime, parseHhMm, shiftsOverlap } from '@/app/lib/time';
+import { formatAsGermanDate, formatAsGermanDateTimeLocal, isDST, parseAsGermanTime, parseHhMm, shiftsOverlap } from '@/app/lib/time';
 
 describe('isDST', () => {
   it('returns false in January (MEZ)', () => {
@@ -10,24 +10,42 @@ describe('isDST', () => {
     expect(isDST(new Date('2025-07-15T12:00:00Z'))).toBe(true);
   });
 
-  // Boundary tests use dates as computed by the algorithm (see app/lib/time.ts).
-  // The algorithm normalises to March 31 01:00 UTC as the DST-start boundary in 2025
-  // (March 31 is Monday → formula: 31 - (1-1) = 31).
-  it('returns false just before algorithm DST start (2025-03-31 00:59 UTC)', () => {
-    expect(isDST(new Date('2025-03-31T00:59:59Z'))).toBe(false);
+  // Umstellung jeweils am letzten Sonntag um 01:00 UTC (März 02:00 MEZ, Oktober 03:00 MESZ).
+  // 2027 ist der 31.10. ein Sonntag, 2030 der 31.03.
+  const lastSundays = [
+    { march: '2025-03-30', october: '2025-10-26' },
+    { march: '2026-03-29', october: '2026-10-25' },
+    { march: '2027-03-28', october: '2027-10-31' },
+    { march: '2028-03-26', october: '2028-10-29' },
+    { march: '2030-03-31', october: '2030-10-27' },
+  ];
+
+  it.each(lastSundays)('Sommerzeit beginnt am $march um 01:00 UTC', ({ march }) => {
+    expect(isDST(new Date(`${march}T00:59:59Z`))).toBe(false);
+    expect(isDST(new Date(`${march}T01:00:00Z`))).toBe(true);
   });
 
-  it('returns true at algorithm DST start boundary (2025-03-31 01:00 UTC)', () => {
-    expect(isDST(new Date('2025-03-31T01:00:00Z'))).toBe(true);
+  it.each(lastSundays)('Sommerzeit endet am $october um 01:00 UTC', ({ october }) => {
+    expect(isDST(new Date(`${october}T00:59:59Z`))).toBe(true);
+    expect(isDST(new Date(`${october}T01:00:00Z`))).toBe(false);
   });
 
-  it('returns true just before algorithm DST end (2025-10-27 00:59 UTC)', () => {
-    // October 31 2025 = Friday; formula: 31 - (5-1) = 27 → boundary = Oct 27 01:00 UTC
-    expect(isDST(new Date('2025-10-27T00:59:59Z'))).toBe(true);
+  it('nennt die Tage aus dem Befund richtig (31. ist ein Sonntag)', () => {
+    expect(isDST(new Date('2027-10-28T12:00:00Z'))).toBe(true);
+    expect(isDST(new Date('2027-10-31T12:00:00Z'))).toBe(false);
+    expect(isDST(new Date('2026-03-29T12:00:00Z'))).toBe(true);
+    expect(isDST(new Date('2030-03-27T12:00:00Z'))).toBe(false);
   });
 
-  it('returns false at algorithm DST end boundary (2025-10-27 01:00 UTC)', () => {
-    expect(isDST(new Date('2025-10-27T01:00:00Z'))).toBe(false);
+  it('stimmt 2025 bis 2035 an jedem Tag um 12:00 UTC mit Europe/Berlin aus Intl überein', () => {
+    const berlinHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' });
+    const mismatches: string[] = [];
+    for (let day = Date.UTC(2025, 0, 1, 12); day < Date.UTC(2036, 0, 1); day += 86_400_000) {
+      const date = new Date(day);
+      const isBerlinSummer = berlinHour.format(date) === '14';
+      if (isDST(date) !== isBerlinSummer) mismatches.push(date.toISOString().slice(0, 10));
+    }
+    expect(mismatches).toEqual([]);
   });
 
   it('handles leap year 2028 correctly (safe mid-month dates)', () => {
@@ -81,9 +99,58 @@ describe('parseAsGermanTime', () => {
     expect(d.toISOString()).toBe('2025-06-20T22:00:00.000Z');
   });
 
+  // Umstellungstage 2026: 29.03. (02:00 MEZ → 03:00 MESZ), 25.10. (03:00 MESZ → 02:00 MEZ).
+  it('liest die Stunde vor der Umstellung im März noch als MEZ', () => {
+    expect(parseAsGermanTime('2026-03-29T01:30').toISOString()).toBe('2026-03-29T00:30:00.000Z');
+  });
+
+  it('schiebt die Stunde, die es im März nicht gibt, um eine Stunde vor: 02:30 wird 03:30 MESZ', () => {
+    expect(parseAsGermanTime('2026-03-29T02:30').toISOString()).toBe('2026-03-29T01:30:00.000Z');
+  });
+
+  it('liest die Stunde vor der doppelten Stunde im Oktober noch als MESZ', () => {
+    expect(parseAsGermanTime('2026-10-25T01:30').toISOString()).toBe('2026-10-24T23:30:00.000Z');
+  });
+
+  it('liest die Stunde, die es im Oktober zweimal gibt, als die zweite (MEZ): 02:30 wird 01:30 UTC', () => {
+    expect(parseAsGermanTime('2026-10-25T02:30').toISOString()).toBe('2026-10-25T01:30:00.000Z');
+  });
+
+  it('liest die Stunde nach der Umstellung in der neuen Zeit', () => {
+    expect(parseAsGermanTime('2026-03-29T03:00').toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(parseAsGermanTime('2026-10-25T03:00').toISOString()).toBe('2026-10-25T02:00:00.000Z');
+  });
+
+  it('behält Sekunden', () => {
+    expect(parseAsGermanTime('2025-07-15T10:00:30').toISOString()).toBe('2025-07-15T08:00:30.000Z');
+  });
+
   it('malformed string without date parts falls through to Date constructor', () => {
     const d = parseAsGermanTime('invalid-date');
     expect(d.toString()).toContain('Invalid Date');
+  });
+});
+
+describe('formatAsGermanDateTimeLocal / formatAsGermanDate', () => {
+  it('schreibt einen Moment als Berliner Uhrzeit, Sommer und Winter', () => {
+    expect(formatAsGermanDateTimeLocal(new Date('2025-07-15T08:00:00Z'))).toBe('2025-07-15T10:00');
+    expect(formatAsGermanDateTimeLocal('2025-11-01T09:00:00Z')).toBe('2025-11-01T10:00');
+  });
+
+  it('schreibt das Berliner Datum, auch wenn UTC noch am Vortag ist', () => {
+    expect(formatAsGermanDate(new Date('2025-06-20T22:30:00Z'))).toBe('2025-06-21');
+  });
+
+  it('ist die Umkehrung von parseAsGermanTime, auch an den Umstellungstagen', () => {
+    for (const local of ['2026-03-29T01:30', '2026-03-29T03:00', '2026-10-25T01:30', '2026-10-25T03:00']) {
+      expect(formatAsGermanDateTimeLocal(parseAsGermanTime(local))).toBe(local);
+    }
+  });
+
+  it('liefert einen leeren String für fehlende oder ungültige Werte', () => {
+    expect(formatAsGermanDateTimeLocal(null)).toBe('');
+    expect(formatAsGermanDate(undefined)).toBe('');
+    expect(formatAsGermanDate('kein Datum')).toBe('');
   });
 });
 

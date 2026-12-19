@@ -28,6 +28,15 @@ export const BASAR_WINDOW_FIELDS = [
   'pickupEnd2',
 ] as const;
 
+const BASAR_WINDOW_PAIRS = [
+  ['activationSellerStart', 'activationSellerEnd'],
+  ['activationEmployeeStart', 'activationEmployeeEnd'],
+  ['deliveryStart', 'deliveryEnd'],
+  ['deliveryStart2', 'deliveryEnd2'],
+  ['pickupStart', 'pickupEnd'],
+  ['pickupStart2', 'pickupEnd2'],
+] as const;
+
 /** Felder, die einen laufenden (ACTIVE) Basar wirtschaftlich verändern würden. */
 const LOCKED_WHILE_ACTIVE = ['maxSellers', 'maxArticlesPerSeller', 'maxArticlesPerEmployee', 'commissionPercent', 'entryFee'] as const;
 
@@ -35,7 +44,8 @@ const NUMERIC_FIELDS = [
   { key: 'maxSellers', label: 'Max. Verkäufer', integer: true, min: 1, max: 100000 },
   { key: 'maxArticlesPerSeller', label: 'Max. Artikel pro Verkäufer', integer: true, min: 1, max: 10000 },
   { key: 'commissionPercent', label: 'Provision', integer: false, min: 0, max: 100 },
-  { key: 'entryFee', label: 'Standgebühr', integer: false, min: 0, max: 10000 },
+  // Basar.entryFee is Decimal(6,2).
+  { key: 'entryFee', label: 'Standgebühr', integer: false, min: 0, max: 9999.99 },
 ] as const;
 
 /**
@@ -57,6 +67,13 @@ function emptyToNull(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+/** The whole value must be a number: parseInt/parseFloat would read "12abc" as 12. NaN otherwise. */
+function parseNumber(raw: unknown): number {
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') return Number(raw);
+  return NaN;
 }
 
 /**
@@ -91,9 +108,12 @@ export function buildBasarData(
     if (raw === null || raw === '') {
       return { ok: false, error: `${field.label} darf nicht leer sein` };
     }
-    const value = field.integer ? parseInt(String(raw), 10) : parseFloat(String(raw));
+    const value = parseNumber(raw);
     if (!Number.isFinite(value)) {
       return { ok: false, error: `${field.label} muss eine Zahl sein` };
+    }
+    if (field.integer && !Number.isInteger(value)) {
+      return { ok: false, error: `${field.label} muss eine ganze Zahl sein` };
     }
     if (value < field.min || value > field.max) {
       return { ok: false, error: `${field.label} muss zwischen ${field.min} und ${field.max} liegen` };
@@ -108,9 +128,12 @@ export function buildBasarData(
       data[field.key] = null;
       continue;
     }
-    const value = parseInt(String(raw), 10);
+    const value = parseNumber(raw);
     if (!Number.isFinite(value)) {
       return { ok: false, error: `${field.label} muss eine Zahl sein` };
+    }
+    if (!Number.isInteger(value)) {
+      return { ok: false, error: `${field.label} muss eine ganze Zahl sein` };
     }
     if (value < field.min || value > field.max) {
       return { ok: false, error: `${field.label} muss zwischen ${field.min} und ${field.max} liegen` };
@@ -133,6 +156,16 @@ export function buildBasarData(
       return { ok: false, error: `Ungültiger Datumswert für ${key}` };
     }
     data[key] = parsed;
+  }
+
+  // Only pairs where this request sets both ends: a partial update is not compared with the
+  // stored other end.
+  for (const [startKey, endKey] of BASAR_WINDOW_PAIRS) {
+    const start = data[startKey];
+    const end = data[endKey];
+    if (start instanceof Date && end instanceof Date && end.getTime() <= start.getTime()) {
+      return { ok: false, error: `${endKey} muss nach ${startKey} liegen` };
+    }
   }
 
   if (body.allowedSizes !== undefined) {

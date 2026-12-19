@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, useEffect, use } from 'react';
-import Link from 'next/link';
 import Header from '../../../../components/Header';
+import { fmt } from '../../../../lib/money';
 import { matchesSettlementFilter, type SettlementFilter } from '../../../../lib/participation';
 import { getNavLinks, basarsAdminActiveKey, type NavUser } from '../../../../lib/navLinks';
 
@@ -161,9 +161,9 @@ export default function AbrechnungPage({ params }: { params: Promise<{ id: strin
             {/* KPI */}
             <div className="grid md:grid-cols-3 gap-4 mb-6">
               {[
-                { label: 'Gesamtumsatz', value: `${totalGross.toFixed(2)} €`, color: 'text-gray-800' },
-                { label: 'Provision', value: `${totalCommission.toFixed(2)} €`, color: 'text-orange-600' },
-                { label: 'Auszahlungssumme', value: `${totalPayout.toFixed(2)} €`, color: 'text-green-600' },
+                { label: 'Gesamtumsatz', value: fmt(totalGross), color: 'text-gray-800' },
+                { label: 'Provision', value: fmt(totalCommission), color: 'text-orange-600' },
+                { label: 'Auszahlungssumme', value: fmt(totalPayout), color: 'text-green-600' },
               ].map(card => (
                 <div key={card.label} className="bg-white rounded-xl shadow-sm p-5 text-center">
                   <div className={`text-2xl font-bold ${card.color}`}>{card.value}</div>
@@ -219,9 +219,9 @@ export default function AbrechnungPage({ params }: { params: Promise<{ id: strin
                           {s.articleCounts.sold} / {s.articleCounts.total} Artikel verkauft
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right text-gray-700">{Number(s.grossRevenue).toFixed(2)} €</td>
-                      <td className="px-4 py-3 text-right text-orange-600 hidden md:table-cell">- {Number(s.commissionAmount).toFixed(2)} €</td>
-                      <td className="px-4 py-3 text-right font-bold text-green-600">{Number(s.netPayout).toFixed(2)} €</td>
+                      <td className="px-4 py-3 text-right text-gray-700">{fmt(Number(s.grossRevenue))}</td>
+                      <td className="px-4 py-3 text-right text-orange-600 hidden md:table-cell">- {fmt(Number(s.commissionAmount))}</td>
+                      <td className="px-4 py-3 text-right font-bold text-green-600">{fmt(Number(s.netPayout))}</td>
                       <td className="px-4 py-3 text-right">
                         <a
                           href={`/api/basars/${basarId}/settlements/${s.basarSeller.seller.sellerId}/abrechnung.pdf`}
@@ -239,9 +239,9 @@ export default function AbrechnungPage({ params }: { params: Promise<{ id: strin
                 <tfoot className="border-t-2 border-gray-300 bg-gray-50">
                   <tr>
                     <td colSpan={2} className="px-4 py-3 font-bold text-gray-700">{filtered ? 'Summe (angezeigt)' : 'Gesamt'}</td>
-                    <td className="px-4 py-3 text-right font-bold text-gray-700">{shownGross.toFixed(2)} €</td>
-                    <td className="px-4 py-3 text-right font-bold text-orange-600 hidden md:table-cell">- {shownCommission.toFixed(2)} €</td>
-                    <td className="px-4 py-3 text-right font-bold text-green-600">{shownPayout.toFixed(2)} €</td>
+                    <td className="px-4 py-3 text-right font-bold text-gray-700">{fmt(shownGross)}</td>
+                    <td className="px-4 py-3 text-right font-bold text-orange-600 hidden md:table-cell">- {fmt(shownCommission)}</td>
+                    <td className="px-4 py-3 text-right font-bold text-green-600">{fmt(shownPayout)}</td>
                     <td></td>
                   </tr>
                 </tfoot>

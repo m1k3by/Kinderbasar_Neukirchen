@@ -15,7 +15,6 @@ export interface ScannedArticle {
   sellerName: string;
   qrCode: string;
   basarId: string;
-  saleId?: string; // set after successful kassieren
   status?: 'AVAILABLE' | 'SOLD' | 'RETURNED'; // as of last cache refresh – only set on cached (offline-lookup) entries
 }
 
@@ -24,9 +23,20 @@ export const cartKey = (basarId: string) => `kasse-cart-${basarId}`;
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** Speicherformat. `v` erlaubt später eine Migration, ohne alte Stände falsch zu lesen. */
-export function serializeCart(basarId: string, items: ScannedArticle[], now = Date.now()) {
-  return { v: 1 as const, basarId, savedAt: now, items };
+/**
+ * Speicherformat. `v` erlaubt später eine Migration, ohne alte Stände falsch zu lesen.
+ * `clientTxId`: Id des begonnenen Kassiervorgangs, null solange keiner läuft.
+ */
+export function serializeCart(basarId: string, items: ScannedArticle[], clientTxId: string | null = null, now = Date.now()) {
+  return { v: 1 as const, basarId, savedAt: now, items, clientTxId };
+}
+
+/** clientTxId eines gespeicherten Stands; null = kein begonnener Vorgang oder unbrauchbarer Stand. */
+export function parseCartTxId(raw: unknown, basarId: string): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.v !== 1 || r.basarId !== basarId || !isStr(r.clientTxId)) return null;
+  return r.clientTxId;
 }
 
 /**
@@ -86,23 +96,83 @@ export function cacheScanDecision(cached: { status?: string } | undefined): 'sol
   return cached.status === 'SOLD' ? 'sold' : 'use';
 }
 
+/**
+ * Offline-Sync, Server hat den Vorgang abgelehnt (Antwort nicht ok):
+ * 'relogin' = Anmeldung abgelaufen, Vorgang unverändert lassen;
+ * 'review' = jedes andere 4xx (Basar geschlossen, kein Kassenrecht, Basar weg) – ein erneuter
+ * Versuch ändert nichts, das kassierte Geld braucht eine manuelle Buchung;
+ * 'retry' = 5xx, beim nächsten Sync erneut versuchen.
+ */
+export function rejectedSyncAction(status: number): 'relogin' | 'review' | 'retry' {
+  if (status === 401) return 'relogin';
+  if (status >= 400 && status < 500) return 'review';
+  return 'retry';
+}
+
+/**
+ * Offline-Sync, Server hat mit 2xx geantwortet (data = gelesener Body, null wenn unlesbar).
+ * 'booked': jede Position ist gebucht – der Vorgang darf weg.
+ * 'review': diese Positionen sind nicht sicher gebucht, mit den Gründen des Servers. Fehlt die
+ * Ergebnisliste oder passt ihre Länge nicht, ist keine Position belegt – dann bleiben alle
+ * zur Prüfung.
+ *
+ * sentWithOwnTxId: der Vorgang trug schon beim ersten Versuch seine clientTxId. Dann meldet
+ * der Server die eigene frühere Buchung als Erfolg, und "Bereits verkauft" heißt: jemand
+ * anderes hat den Artikel gebucht, das Geld liegt trotzdem in dieser Kasse. Ohne eigene
+ * clientTxId ist die eigene Buchung davon nicht zu unterscheiden und gilt als gebucht.
+ */
+export function acceptedSyncOutcome(
+  items: ScannedArticle[],
+  data: unknown,
+  sentWithOwnTxId: boolean
+): { kind: 'booked' } | { kind: 'review'; items: ScannedArticle[]; reason: string } {
+  const results = (data as { results?: unknown } | null)?.results;
+  if (!Array.isArray(results) || results.length !== items.length) {
+    return { kind: 'review', items, reason: 'Antwort des Servers unvollständig – bitte prüfen, ob die Artikel gebucht sind' };
+  }
+  const unresolved: ScannedArticle[] = [];
+  const reasons = new Set<string>();
+  items.forEach((item, idx) => {
+    const result = results[idx] as { success?: unknown; error?: unknown } | null;
+    if (result?.success === true) return;
+    const error = typeof result?.error === 'string' ? result.error : 'Ohne Ergebnis vom Server';
+    if (!sentWithOwnTxId && /bereits verkauft/i.test(error)) return;
+    unresolved.push(item);
+    reasons.add(error);
+  });
+  return unresolved.length === 0 ? { kind: 'booked' } : { kind: 'review', items: unresolved, reason: [...reasons].join('; ') };
+}
+
+/**
+ * Rückgeldfeld: Differenz zwischen erhaltenem Betrag und Summe. null = keine lesbare Eingabe.
+ * Gerechnet in ganzen Cent, sonst zeigte "genau passend" bei Summen wie 0,1 + 0,2 "zu wenig".
+ */
+export function cashBalance(cashInput: string, totalAmount: number): { kind: 'change' | 'short'; amount: number } | null {
+  const cash = parseFloat(cashInput);
+  if (Number.isNaN(cash)) return null;
+  const differenceInCents = Math.round(cash * 100) - Math.round(totalAmount * 100);
+  if (differenceInCents < 0) return { kind: 'short', amount: -differenceInCents / 100 };
+  return { kind: 'change', amount: differenceInCents / 100 };
+}
+
 // ─── IO (bewusst dünn) ────────────────────────────────────────────────────────
 
-export async function loadCart(basarId: string): Promise<ScannedArticle[]> {
+export async function loadCart(basarId: string): Promise<{ items: ScannedArticle[]; clientTxId: string | null }> {
   try {
     const { get } = await import('idb-keyval');
-    return parseCart(await get(cartKey(basarId)), basarId);
+    const raw = await get(cartKey(basarId));
+    return { items: parseCart(raw, basarId), clientTxId: parseCartTxId(raw, basarId) };
   } catch {
-    return [];
+    return { items: [], clientTxId: null };
   }
 }
 
 /** Leerer Warenkorb löscht den Eintrag. */
-export async function saveCart(basarId: string, items: ScannedArticle[]): Promise<void> {
+export async function saveCart(basarId: string, items: ScannedArticle[], clientTxId: string | null): Promise<void> {
   try {
     const { set, del } = await import('idb-keyval');
     if (items.length === 0) await del(cartKey(basarId));
-    else await set(cartKey(basarId), serializeCart(basarId, items));
+    else await set(cartKey(basarId), serializeCart(basarId, items, clientTxId));
   } catch { /* Speichern darf die Kasse nie blockieren */ }
 }
 

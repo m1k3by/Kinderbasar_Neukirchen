@@ -59,3 +59,14 @@ next-env.d.ts
 /test-results/
 /playwright-report/
 /blob-report/
+
+# local backups, exports and agent files
+kinderbasar-sicherung-*.json
+/*.pdf
+.clinerules*
+.claude/worktrees/
+
+# generated service worker
+public/sw.js
+public/workbox-*.js
+public/swe-worker-*.js

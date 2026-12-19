@@ -13,8 +13,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const basar = await prisma.basar.findUnique({ where: { id } });
     if (!basar) return NextResponse.json({ error: 'Basar nicht gefunden' }, { status: 404 });
 
-    const body = await request.json().catch(() => ({}));
-    const archived: boolean = body.archived ?? true;
+    // Kein Rückfall auf "archivieren": ein kaputter Body ließe den Basar sonst aus der Liste
+    // verschwinden. Beide Aufrufer senden den Zielwert.
+    const body = await request.json().catch(() => null);
+    const archived = body?.archived;
+    if (typeof archived !== 'boolean') {
+      return NextResponse.json({ error: 'archived muss true oder false sein' }, { status: 400 });
+    }
 
     const updated = await prisma.basar.update({ where: { id }, data: { isArchived: archived } });
     return NextResponse.json({ isArchived: updated.isArchived });

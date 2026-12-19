@@ -29,13 +29,22 @@ export async function DELETE(
     // oder beendeten Basar löschen.
     const article = await prisma.article.findFirst({
       where: { id: artId, basarSeller: { basarId } },
-      include: { basarSeller: true },
+      include: { basarSeller: true, _count: { select: { sales: true } } },
     });
     if (!article) return NextResponse.json({ error: 'Artikel nicht gefunden' }, { status: 404 });
 
     // Non-admin must own the article
     if (auth.role !== 'admin' && article.basarSeller.sellerId !== auth.sellerId) {
       return NextResponse.json({ error: 'Nicht autorisiert' }, { status: 403 });
+    }
+
+    // ACTIVE → OPEN is allowed, so an open basar can hold sold or cancelled articles. Their
+    // Sale rows reference the article and belong to the basar's record.
+    if (article.status === 'SOLD' || article._count.sales > 0) {
+      return NextResponse.json(
+        { error: 'Der Artikel wurde in diesem Basar schon verkauft oder storniert und kann nicht gelöscht werden' },
+        { status: 409 }
+      );
     }
 
     // Der Archiveintrag (SellerArticle) ist die Vorlage, der Artikel ihre Ausprägung in

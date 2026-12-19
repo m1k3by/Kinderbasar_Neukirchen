@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      # postinstall runs only `prisma generate`; it does not connect to a database.
+      - run: npm ci
+      - run: npx eslint app middleware.ts instrumentation.ts next.config.ts
+      - run: npm run test:coverage

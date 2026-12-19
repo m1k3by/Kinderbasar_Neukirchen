@@ -2,9 +2,7 @@
 
 import { useState } from 'react';
 import { lookupSellerArticles, type LookupArticle } from '../lib/manualLookup';
-
-/** Wie auf dem Etikett: Komma, zwei Nachkommastellen – damit der Abgleich mit dem Schild leicht fällt. */
-const euro = (n: number) => `${n.toFixed(2).replace('.', ',')} €`;
+import { fmt } from '../lib/money';
 
 interface Props {
   articles: LookupArticle[];
@@ -159,7 +157,7 @@ export default function ManualLookup({ articles, inCart, onSelect, onClose, neut
                                 {taken && ' · im Warenkorb'}
                               </span>
                             </span>
-                            <span className="text-sm font-bold text-gray-800 shrink-0 whitespace-nowrap">{euro(a.price)}</span>
+                            <span className="text-sm font-bold text-gray-800 shrink-0 whitespace-nowrap">{fmt(a.price)}</span>
                           </button>
                         </li>
                       );

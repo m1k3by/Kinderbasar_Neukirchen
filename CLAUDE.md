@@ -55,6 +55,24 @@ Wer einen Fehler behebt, baut ihn danach einmal wieder ein und prüft, dass der 
 - `app/lib/**` – geteilte Logik (Auth, Mail, Zeitfenster, Größen, Rate Limiting). Neue Geschäftslogik gehört hierhin, nicht in Page-Komponenten – nur so ist sie testbar.
 - `app/admin | seller | employee/**` – rollenspezifische Oberflächen.
 - `prisma/schema.prisma` – Datenmodell.
+- `.claude/skills/**` – Arbeitsabläufe für Agenten, siehe unten.
+
+---
+
+## Skills (`.claude/skills/`)
+
+- **`code-rules`** – laden, bevor Code geschrieben, geändert oder geprüft wird. Sprachneutrale
+  Regeln: Entscheidungen sichtbar schreiben, Namen, laut scheitern, Meldungen, Kommentare,
+  auf bestehenden Mechanismen aufbauen.
+- **`change-review`** – ausführen, wenn eine Änderung fertig ist: vor „fertig“, vor der
+  Commit-Message, vor einem Pull Request. Mechanischer Lauf, jeder Hunk in seiner Datei,
+  zweiter Leser, Checkliste.
+- **`db-roundtrips`** – bei jedem Datenzugriff und bei „ist langsam“: eine fachliche Operation
+  braucht O(1) Roundtrips, keine Abfrage in einer Schleife.
+- **`claims-with-evidence`** – bei jeder Aussage über das Verhalten des Systems, bei
+  Nutzertexten und Statuslisten: geprüft mit Beleg, oder ausdrücklich als Annahme markiert.
+
+Bei Widerspruch gilt diese Datei vor den Skills.
 
 ---
 

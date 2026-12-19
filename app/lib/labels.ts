@@ -141,13 +141,6 @@ export function drawQr(doc: jsPDF, text: string, x: number, y: number, sizeMm: n
 }
 
 /**
- * Feldbeschriftung über einem Wert. 6 pt in Dunkelgrau: groß und kontrastreich genug
- * zum Lesen, aber klar unter dem Wert selbst (9–12 pt, schwarz, fett).
- *
- * Nach oben begrenzt die Zielgruppenzeile (Grundlinie 26,6 mm, Unterlänge bis 27,4 mm),
- * darunter beginnt bei 6 pt die Oberkante der Beschriftung erst bei 27,7 mm.
- */
-/**
  * Feldbeschriftung („Bezeichnung", „Größe", „Preis").
  *
  * 8 pt statt der früheren 6 pt und dunkleres Grau: bei 6 pt in Grauwert 110 ging die

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { adminToken, sellerToken } from '../helpers/tokens';
 
 const cookiesGetMock = vi.hoisted(() => vi.fn());
@@ -203,5 +204,30 @@ describe('DELETE /api/admin/posts/[id]', () => {
   it('löscht genau diese id', async () => {
     expect((await DELETE(req('DELETE'), ctx)).status).toBe(200);
     expect(prismaMock.post.delete).toHaveBeenCalledWith({ where: { id: 'p1' } });
+  });
+
+  it('unbekannte id (P2025) -> 404 ohne console.error', async () => {
+    prismaMock.post.delete.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('No record was found for a delete.', { code: 'P2025', clientVersion: 'test' })
+    );
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await DELETE(req('DELETE'), ctx);
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'Beitrag nicht gefunden' });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('anderer Datenbankfehler -> 500 mit generischer Meldung', async () => {
+    prismaMock.post.delete.mockRejectedValue(new Error('connection lost'));
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await DELETE(req('DELETE'), ctx);
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'Beitrag konnte nicht gelöscht werden' });
+    consoleErrorSpy.mockRestore();
   });
 });

@@ -9,22 +9,31 @@ import type { LookupArticle } from '../../../../lib/manualLookup';
 import ManualLookup from '../../../../components/ManualLookup';
 import BonHistory, { type BonView, type LastBon } from './BonHistory';
 import ReLoginDialog from './ReLoginDialog';
-import { type ScannedArticle, loadCart, saveCart, loadPendingQrCodes, withoutPending, unbookedItems, cacheScanDecision } from '../../../../lib/kasseCart';
+import { fmt } from '../../../../lib/money';
+import { type ScannedArticle, loadCart, saveCart, loadPendingQrCodes, withoutPending, unbookedItems, cacheScanDecision, rejectedSyncAction, acceptedSyncOutcome, cashBalance } from '../../../../lib/kasseCart';
 
 interface PendingTransaction {
-  id: string; // idempotency key
+  id: string;
+  // clientTxId des Kassierversuchs, der offline gespeichert wurde. Kam dieser Versuch doch beim
+  // Server an, meldet der Sync seine Buchungen so als gebucht. Fehlt bei älteren Einträgen,
+  // dann gilt der Schlüssel.
+  clientTxId?: string;
   basarId: string;
   items: ScannedArticle[];
   timestamp: number;
   // Set when a sync attempt got a response from the server but some items could not be
-  // resolved (e.g. "Artikel nicht gefunden" for a manually-entered offline QR code, or
-  // "Ungültiger Preis"). These items are kept so the cash is not silently lost, but they
+  // resolved (e.g. "Artikel nicht gefunden" for a manually-entered offline QR code).
+  // These items are kept so the cash is not silently lost, but they
   // will never resolve automatically — a human has to record the sale manually and then
   // delete the entry.
   needsReview?: boolean;
+  // Fehlertext des Servers, wenn er den ganzen Vorgang abgelehnt hat (4xx außer 401).
+  reviewReason?: string;
 }
 
 type SoundKind = 'scan' | 'kasse';
+
+const PENDING_SYNC_RETRY_MS = 60_000;
 
 export default function KassePage({ params }: { params: Promise<{ id: string }> }) {
   const { id: basarId } = use(params);
@@ -69,7 +78,8 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
   // Nach der Neuanmeldung den abgebrochenen Kassiervorgang selbst wieder auslösen.
   const [retryKassieren, setRetryKassieren] = useState(false);
   const wantKassierenAfterLogin = useRef(false);
-  // Dieselbe clientTxId für alle Versuche eines Vorgangs (401 → Login → Wiederholung).
+  // Dieselbe clientTxId für alle Versuche eines Vorgangs (401 → Login → Wiederholung, Neuladen):
+  // sie wird mit dem Warenkorb gespeichert und mit ihm wiederhergestellt.
   const kassierTxIdRef = useRef<string | null>(null);
   // Warenkorb vom Gerät wiederhergestellt: Anzahl für den Hinweis (null = kein Hinweis).
   const [restoredCount, setRestoredCount] = useState<number | null>(null);
@@ -84,14 +94,20 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     (async () => {
       const [stored, pending] = await Promise.all([loadCart(basarId), loadPendingQrCodes()]);
       if (cancelled) return;
-      const restored = withoutPending(stored, pending);
-      if (restored.length > 0) {
+      const restored = withoutPending(stored.items, pending);
+      // Neues Array auch dann, wenn keine Position übrig bleibt: der Speicher-Effekt schreibt den
+      // Korb dann ohne die ausstehenden Positionen. Sonst kämen sie nach dem Sync beim nächsten
+      // Laden zurück, mit der clientTxId ihrer Buchung, und "Kassieren" meldete sie als kassiert.
+      if (stored.items.length > 0) {
         setCart(prev => {
           const have = new Set(prev.map(c => c.qrCode));
           return [...prev, ...restored.filter(c => !have.has(c.qrCode))];
         });
+      }
+      if (restored.length > 0) {
         restored.forEach(c => scannedCodesRef.current.add(c.qrCode));
         setRestoredCount(restored.length);
+        kassierTxIdRef.current ??= stored.clientTxId;
       }
       cartReadyRef.current = true;
     })();
@@ -100,7 +116,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
 
   useEffect(() => {
     if (!cartReadyRef.current) return;
-    void saveCart(basarId, cart);
+    void saveCart(basarId, cart, kassierTxIdRef.current);
   }, [cart, basarId]);
 
   useEffect(() => {
@@ -120,6 +136,20 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       }
     }).catch(() => { /* ignore – keep admin default */ });
   }, []);
+
+  // Spiegelt `kassieren` für den Scanner-Callback: der entsteht einmal in startScanner und
+  // sähe den State mit dem Stand von damals. Ein Artikel, der während des laufenden Kassierens
+  // in den Warenkorb käme, ginge mit dem Leeren danach verloren – nicht gebucht, nicht bezahlt.
+  const kassierenRef = useRef(false);
+
+  /** true = Artikel abgewiesen, weil gerade kassiert wird. */
+  function rejectWhileKassieren(): boolean {
+    if (!kassierenRef.current) return false;
+    const msg = 'Kassiervorgang läuft – danach erneut erfassen';
+    showErrorFlash(msg);
+    showMessage(msg, 'error');
+    return true;
+  }
 
   function showErrorFlash(msg: string, durationMs = 1200) {
     setScanFlashMessage(msg);
@@ -201,12 +231,20 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     setIsOnline(navigator.onLine);
     purgeForeignCaches();
     loadArticleCache();
-    if (navigator.onLine) cacheBasarArticles();
+    // Ausstehende Verkäufe auch übertragen, wenn das Gerät schon mit Netz startet oder die App
+    // aus dem Hintergrund zurückkommt – das online-Ereignis feuert dann nicht.
+    if (navigator.onLine) { cacheBasarArticles(); syncPending(); }
     const handleOnline = () => { setIsOnline(true); syncPending(); cacheBasarArticles(); };
     const handleOffline = () => setIsOnline(false);
+    const handleVisible = () => { if (document.visibilityState === 'visible' && navigator.onLine) syncPending(); };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    return () => { window.removeEventListener('online', handleOnline); window.removeEventListener('offline', handleOffline); };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
   }, []);
 
   // Load pending count + review list from IndexedDB on mount
@@ -305,7 +343,12 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     } catch { /* ignore */ }
   }
 
+  // Mehrere Auslöser (Start, online, Sichtbarkeit, Timer, Knopf) dürfen nicht parallel laufen:
+  // zwei Läufe sendeten denselben Vorgang zweimal und schrieben ihn gegenseitig um.
+  const syncRunningRef = useRef(false);
   const syncPending = useCallback(async () => {
+    if (syncRunningRef.current) return;
+    syncRunningRef.current = true;
     try {
       const { keys, get, set, del } = await import('idb-keyval');
       const allKeys = await keys();
@@ -315,45 +358,55 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
         // needsReview entries require manual handling – never auto-retried
         if (!tx || tx.needsReview) continue;
         try {
-          const clientTxId = String(key);
+          const clientTxId = tx.clientTxId ?? String(key);
           const res = await fetch(`/api/basars/${tx.basarId}/sales`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             // Ebenfalls ohne salePrice – auch eine nachgereichte Offline-Buchung rechnet mit
             // dem Preis aus der Datenbank, nicht mit dem, der im Gerät lag.
-            body: JSON.stringify({ items: tx.items.map(i => ({ qrCode: i.qrCode })), clientTxId }),
+            // soldAt: when the cash was taken, not when the sync ran. The server bounds it.
+            body: JSON.stringify({
+              items: tx.items.map(i => ({ qrCode: i.qrCode })),
+              clientTxId,
+              soldAt: Number.isFinite(tx.timestamp) ? new Date(tx.timestamp).toISOString() : undefined,
+            }),
           });
           if (res.ok) {
-            const data = await res.json().catch(() => ({ results: [] }));
-            const results: { success?: boolean; error?: string }[] = data.results ?? [];
-            // Items that succeeded, or failed because they were already sold (someone
-            // else recorded it first), are resolved. Anything else – especially
-            // "Artikel nicht gefunden" (client-generated offline QR code that doesn't
-            // exist server-side) or "Ungültiger Preis" – means the cash was collected
-            // but never recorded, so it must be kept for manual follow-up.
-            const unresolved: ScannedArticle[] = [];
-            results.forEach((r, idx) => {
-              const resolved = r.success === true || /bereits verkauft/i.test(r.error ?? '');
-              if (!resolved) unresolved.push(tx.items[idx]);
-            });
-
-            if (unresolved.length === 0) {
+            // "Artikel nicht gefunden" (offline QR code unknown to the server) or an unreadable
+            // answer means the cash was collected but not provably recorded: keep it for review.
+            const outcome = acceptedSyncOutcome(tx.items, await res.json().catch(() => null), tx.clientTxId !== undefined);
+            if (outcome.kind === 'booked') {
               await del(key);
             } else {
-              await set(key, { ...tx, items: unresolved, needsReview: true } as PendingTransaction);
+              await set(key, { ...tx, items: outcome.items, needsReview: true, reviewReason: outcome.reason } as PendingTransaction);
             }
+            continue;
           }
+          const action = rejectedSyncAction(res.status);
           // Anmeldung abgelaufen: Vorgang unangetastet lassen (nicht als "Prüfung" markieren, nicht
           // löschen) – nach der Neuanmeldung wird normal synchronisiert. Weiter versuchen lohnt nicht.
-          if (res.status === 401) { setSessionExpired(true); break; }
-          // non-ok response → keep the pending record untouched for the next sync attempt
+          if (action === 'relogin') { setSessionExpired(true); break; }
+          if (action === 'review') {
+            const data = await res.json().catch(() => ({}));
+            await set(key, { ...tx, needsReview: true, reviewReason: data.error || `Vom Server abgelehnt (${res.status})` } as PendingTransaction);
+          }
+          // 'retry' (5xx): Vorgang bleibt unverändert für den nächsten Sync
         } catch { /* keep for next sync */ }
       }
     } catch { /* ignore */ } finally {
+      syncRunningRef.current = false;
       loadPendingCount();
       loadPendingReview();
     }
   }, []);
+
+  // Nach einem 5xx bleibt ein Vorgang ausstehend; ohne neuen Auslöser bliebe er es bis zum
+  // nächsten Netzwechsel. Bei abgelaufener Anmeldung bringt ein Versuch nichts.
+  useEffect(() => {
+    if (pendingCount === 0 || !isOnline || sessionExpired) return;
+    const timer = setInterval(() => { void syncPending(); }, PENDING_SYNC_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [pendingCount, isOnline, sessionExpired, syncPending]);
 
   async function startScanner() {
     setScannerError('');
@@ -447,6 +500,10 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
         showErrorFlash(msg);
         return 1000;
       }
+      if (rejectWhileKassieren()) {
+        scannedCodesRef.current.delete(qrCode);
+        return 1000;
+      }
       // Neueste Position nach oben: der Warenkorb steht unter dem Scanner, angehängt landete
       // der eben gescannte Artikel mit jedem Scan weiter unten und ab etwa zehn Positionen
       // außerhalb des Bildschirms – man musste scrollen, um zu sehen, was gerade erfasst
@@ -477,6 +534,10 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       showErrorFlash('Bereits verkauft (laut Cache)');
       return 1000;
     } else if (decision === 'use' && cached) {
+      if (rejectWhileKassieren()) {
+        scannedCodesRef.current.delete(qrCode);
+        return 1000;
+      }
       setCart(prev => [{ ...cached, salePrice: cached.price }, ...prev]);
       scanTimestampsRef.current.set(qrCode, Date.now());
       setScanLastTitle(cached.title + (sessionOver ? ' (Cache)' : ' (offline)'));
@@ -536,6 +597,8 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     if (!pendingManualQr || !manualTitle) return;
     const price = parseFloat(manualPrice);
     if (isNaN(price) || price < 0) return;
+    // Eingaben bleiben stehen: nach dem Kassieren genügt ein erneuter Klick.
+    if (rejectWhileKassieren()) return;
     setCart(prev => [{
       id: `manual-${Date.now()}`,
       title: manualTitle,
@@ -547,7 +610,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       basarId,
     }, ...prev]);
     scannedCodesRef.current.add(pendingManualQr);
-    showMessage(`✓ "${manualTitle}" manuell hinzugefügt`, 'success');
+    showMessage(`✓ "${manualTitle}" manuell hinzugefügt (Preis geschätzt)`, 'success');
     playScanSuccess();
     setPendingManualQr(null);
     setManualTitle('');
@@ -555,16 +618,21 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
   }
 
   async function handleKassieren() {
-    if (cart.length === 0) return;
+    // Zwei gleichzeitige Aufrufe (Doppeltipp vor dem Neurendern): der zuerst fertige gäbe im
+    // finally die Sperre frei, während der andere noch läuft.
+    if (cart.length === 0 || kassierenRef.current) return;
+    kassierenRef.current = true;
     setKassieren(true);
-    // Ohne salePrice nimmt die Route Article.price aus der Datenbank (siehe
-    // app/api/basars/[id]/sales/route.ts). Ein vom Client geschickter Preis wäre ein vom
-    // Client bestimmter Preis – und genau den soll es an der Kasse nicht geben.
+    // Die Route bucht Article.price aus der Datenbank und liest keinen Preis aus dem Body
+    // (app/api/basars/[id]/sales/route.ts): den Preis bestimmt das Etikett, nicht die Kasse.
     const items = cart.map(i => ({ qrCode: i.qrCode }));
     // Dieselbe ID für Wiederholungen desselben Vorgangs (Neuanmeldung, Doppelklick); erst nach
     // einer Serverantwort bzw. dem Offline-Speichern beginnt ein neuer.
     const clientTxId = (kassierTxIdRef.current ??= crypto.randomUUID());
     try {
+      // Vor dem Senden speichern: wird die Seite neu geladen, bevor die Antwort da ist, sendet
+      // der wiederhergestellte Warenkorb dieselbe Id, und der Server erkennt seine Buchungen.
+      if (cartReadyRef.current) await saveCart(basarId, cart, clientTxId);
       const res = await fetch(`/api/basars/${basarId}/sales`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -604,7 +672,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
           scannedCodesRef.current = new Set(remaining.map(i => i.qrCode));
           showMessage(`${cart.length - failedCount} kassiert, ${failedCount} Fehler – die Positionen mit Fehler bleiben im Warenkorb`, 'error');
         } else {
-          showMessage(`✓ ${cart.length} Artikel kassiert – Gesamt: ${totalAmount.toFixed(2)} €`, 'success');
+          showMessage(`✓ ${cart.length} Artikel kassiert – Gesamt: ${fmt(totalAmount)}`, 'success');
           playKassierenSound();
           setCart([]);
           scannedCodesRef.current.clear();
@@ -613,7 +681,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
         }
       } else if (!navigator.onLine) {
         // Genuinely offline → queue for later sync
-        await saveOffline();
+        await saveOffline(clientTxId);
       } else {
         // Online but the server rejected/failed the request (4xx or 5xx). Do NOT queue
         // this offline – a 5xx while online is retryable and queuing it could poison an
@@ -624,20 +692,21 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       }
     } catch {
       // Network error (fetch threw) → save offline
-      await saveOffline();
+      await saveOffline(clientTxId);
     } finally {
+      kassierenRef.current = false;
       setKassieren(false);
     }
   }
 
-  async function saveOffline() {
+  async function saveOffline(clientTxId: string) {
     try {
       const { set } = await import('idb-keyval');
       const key = `pending-sale-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       // Reihenfolge: erst den Offline-Vorgang schreiben, dann (setCart([]) → Effekt) den
       // gespeicherten Warenkorb löschen. Ein Absturz dazwischen lässt beide Kopien zurück; beim
       // Wiederherstellen filtert loadPendingQrCodes die Doppelten heraus.
-      await set(key, { id: key, basarId, items: cart, timestamp: Date.now() } as PendingTransaction);
+      await set(key, { id: key, clientTxId, basarId, items: cart, timestamp: Date.now() } as PendingTransaction);
       kassierTxIdRef.current = null;
       setPendingCount(p => p + 1);
       playKassierenSound();
@@ -661,26 +730,13 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     kassierTxIdRef.current = null;
   }
 
-  async function handleStorno(item: ScannedArticle) {
-    if (!item.saleId) {
-      setCart(prev => prev.filter(c => c.id !== item.id));
-      scannedCodesRef.current.delete(item.qrCode);
-      return;
-    }
-    if (!confirm('Verkauf stornieren?')) return;
-    const res = await fetch(`/api/sales/${item.saleId}`, { method: 'DELETE' });
-    if (res.ok) {
-      setCart(prev => prev.filter(c => c.id !== item.id));
-      scannedCodesRef.current.delete(item.qrCode);
-      showMessage('Storno erfolgreich', 'success');
-    } else {
-      const data = await res.json();
-      showMessage(data.error || 'Storno fehlgeschlagen', 'error');
-    }
+  function removeFromCart(item: ScannedArticle) {
+    setCart(prev => prev.filter(c => c.id !== item.id));
+    scannedCodesRef.current.delete(item.qrCode);
   }
 
   const totalAmount = cart.reduce((sum, i) => sum + i.salePrice, 0);
-  const change = cashInput ? Math.max(0, parseFloat(cashInput) - totalAmount) : null;
+  const balance = cashBalance(cashInput, totalAmount);
 
   const msgColors = { success: 'bg-green-100 text-green-800 border-green-200', error: 'bg-red-100 text-red-800 border-red-200', info: 'bg-blue-100 text-blue-800 border-blue-200' };
 
@@ -746,7 +802,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-gray-600">QR-Scanner</span>
               {cart.length > 0 && (
-                <span className="text-sm font-bold text-green-600">{totalAmount.toFixed(2)} €</span>
+                <span className="text-sm font-bold text-green-600">{fmt(totalAmount)}</span>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -795,7 +851,10 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
           {/* Offline manual entry – shown when scanned QR is not in local cache */}
           {pendingManualQr && (
             <div className="mb-3 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
-              <p className="text-sm font-medium text-yellow-800 mb-2">⚠ Offline: Artikel nicht im Cache – manuell eingeben:</p>
+              <p className="text-sm font-medium text-yellow-800 mb-1">⚠ Offline: Artikel nicht im Cache – manuell eingeben:</p>
+              <p className="text-xs text-yellow-800 mb-2">
+                Der Preis ist nur eine Schätzung für die Summe. Gebucht wird später der Preis aus der Datenbank; ist der Code dort unbekannt, landet der Verkauf in der Prüfung.
+              </p>
               <input
                 type="text"
                 placeholder="Artikelbezeichnung"
@@ -806,7 +865,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
               <div className="flex gap-2 items-center">
                 <input
                   type="number"
-                  placeholder="Preis"
+                  placeholder="Preis ca."
                   min="0"
                   step="0.10"
                   value={manualPrice}
@@ -871,7 +930,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
         {/* Cart */}
         <div className="bg-white rounded-xl shadow-md p-3 mb-2">
           <div className="flex items-center justify-between mb-2">
-            <h2 className="text-sm font-semibold text-gray-700">Warenkorb ({cart.length}){cart.length > 0 && <span className="ml-2 font-bold text-green-600">{totalAmount.toFixed(2)} €</span>}</h2>
+            <h2 className="text-sm font-semibold text-gray-700">Warenkorb ({cart.length}){cart.length > 0 && <span className="ml-2 font-bold text-green-600">{fmt(totalAmount)}</span>}</h2>
             {cart.length > 0 && (
               <button onClick={clearCartWithConfirm}
                 className="text-xs text-red-500 hover:underline">Leeren</button>
@@ -889,16 +948,12 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
                     <p className="text-xs text-gray-400">#{item.sellerId}{item.sizeLabel && ` · ${item.sizeLabel}`}</p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {/* Reine Anzeige, kein Eingabefeld. Als <input> ließ sich der Preis an der
-                        Kasse versehentlich ändern: der Cursor steht beim Antippen am Anfang, aus
-                        12,50 wurde durch eine getippte Ziffer 712,50 – und der Server nahm das an,
-                        weil er nur 0 < p <= 1000 prüft. Der Wert landete unverändert in
-                        Sale.salePrice und damit in der Abrechnung des Verkäufers. Ein geleertes
-                        Feld ergab umgekehrt 0, wurde als "Ungültiger Preis" abgelehnt und ließ den
-                        halben Warenkorb hängen. Preise stehen am Artikel; die Kasse zeigt sie nur. */}
-                    <span className="w-16 text-right text-sm font-semibold text-gray-800">{item.salePrice.toFixed(2)}</span>
-                    <span className="text-xs text-gray-500">€</span>
-                    <button type="button" onClick={() => handleStorno(item)} className="text-red-400 hover:text-red-600 transition-colors" title="Entfernen">
+                    {/* Reine Anzeige, kein Eingabefeld: Preise stehen am Artikel, die Kasse zeigt
+                        sie nur. Ein <input> lässt sich beim Antippen versehentlich ändern (aus
+                        12,50 wird durch eine getippte Ziffer 712,50), und gebucht wird ohnehin
+                        der Artikelpreis – Anzeige und Buchung liefen dann auseinander. */}
+                    <span className="w-20 text-right text-sm font-semibold text-gray-800 whitespace-nowrap">{fmt(item.salePrice)}</span>
+                    <button type="button" onClick={() => removeFromCart(item)} className="text-red-400 hover:text-red-600 transition-colors" title="Entfernen">
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                     </button>
                   </div>
@@ -916,7 +971,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
                 man Anzahl und Summe genau hier – neben dem Feld für das erhaltene Geld. */}
             <div className="flex items-baseline justify-between gap-3 mb-3 pb-3 border-b border-gray-100">
               <span className="text-sm font-semibold text-gray-700">Warenkorb ({cart.length})</span>
-              <span className="text-2xl font-extrabold text-green-600 whitespace-nowrap">{totalAmount.toFixed(2)} €</span>
+              <span className="text-2xl font-extrabold text-green-600 whitespace-nowrap">{fmt(totalAmount)}</span>
             </div>
             {/* Change calculator */}
             <div className="mb-3">
@@ -934,9 +989,9 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
                 <span className="text-sm font-medium text-gray-700">€</span>
               </div>
             </div>
-            {change !== null && cashInput !== '' && (
-              <div className={`text-center font-bold text-lg py-2 rounded-lg mb-3 ${change >= 0 ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                {change >= 0 ? `Rückgeld: ${change.toFixed(2)} €` : `Zu wenig: ${Math.abs(change).toFixed(2)} €`}
+            {balance !== null && (
+              <div className={`text-center font-bold text-lg py-2 rounded-lg mb-3 ${balance.kind === 'change' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                {balance.kind === 'change' ? `Rückgeld: ${fmt(balance.amount)}` : `Zu wenig: ${fmt(balance.amount)}`}
               </div>
             )}
 
@@ -945,7 +1000,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
               disabled={kassieren}
               className="w-full py-3 bg-green-500 hover:bg-green-600 text-white text-lg font-bold rounded-xl shadow-lg transition-all hover:scale-[1.01] disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {kassieren ? 'Kassiert…' : `✓ Kassieren (${totalAmount.toFixed(2)} €)`}
+              {kassieren ? 'Kassiert…' : `✓ Kassieren (${fmt(totalAmount)})`}
             </button>
           </div>
         )}
@@ -969,12 +1024,15 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
             <div className="space-y-2">
               {pendingReview.map(({ key, tx }) => (
                 <div key={key} className="bg-white border border-red-200 rounded-lg p-2">
+                  {tx.reviewReason && (
+                    <p className="text-xs font-medium text-red-700 mb-1">Grund: {tx.reviewReason}</p>
+                  )}
                   <div className="space-y-1 mb-2">
                     {tx.items.map((item, idx) => (
                       <div key={`${key}-${idx}`} className="flex items-center justify-between gap-2 text-sm">
                         <span className="text-gray-800 truncate">{item.title || '(ohne Titel)'}</span>
                         <span className="text-gray-500 text-xs font-mono truncate max-w-[40%]">{item.qrCode}</span>
-                        <span className="font-semibold text-gray-800 flex-shrink-0">{item.salePrice.toFixed(2)} €</span>
+                        <span className="font-semibold text-gray-800 flex-shrink-0">{fmt(item.salePrice)}</span>
                       </div>
                     ))}
                   </div>

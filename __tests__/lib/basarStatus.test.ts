@@ -5,10 +5,26 @@ import {
   STATUS_LABELS,
   transitionWarning,
   transitionConfirmText,
+  isDeregistrationLocked,
   type BasarStatusValue,
 } from '@/app/lib/basarStatus';
 
 const ALLE: BasarStatusValue[] = ['DRAFT', 'OPEN', 'ACTIVE', 'CLOSED'];
+
+describe('isDeregistrationLocked', () => {
+  it.each([
+    ['DRAFT', false],
+    ['OPEN', false],
+    ['ACTIVE', true],
+    ['CLOSED', true],
+  ] as const)('%s → %s', (status, expected) => {
+    expect(isDeregistrationLocked(status)).toBe(expected);
+  });
+
+  it('die Rückfrage vor OPEN → ACTIVE nennt die Sperre', () => {
+    expect(transitionWarning('OPEN', 'ACTIVE')).toMatch(/Abmelden vom Basar ist dann nicht mehr möglich/);
+  });
+});
 
 /** Jeder Übergang, den Server und Knöpfe zulassen – vorwärts und zurück. */
 const erlaubt = ALLE.flatMap(s => [
@@ -42,8 +58,20 @@ describe('basarStatus', () => {
     expect(transitionWarning('ACTIVE', 'OPEN')).toMatch(/Kassieren ist dann an ALLEN Kassen gesperrt/);
   });
 
+  // Offline gespeicherte Verkäufe liegen nur im Kassengerät; der Server kennt sie nicht und
+  // lehnt sie nach dem Wechsel ab (sales/route.ts: nur bei ACTIVE). Die Rückfrage kann nur
+  // daran erinnern, an jeder Kasse nachzusehen.
+  it.each([['ACTIVE', 'CLOSED'], ['ACTIVE', 'OPEN']] as const)('%s → %s erinnert an nicht übertragene Offline-Verkäufe', (from, to) => {
+    expect(transitionWarning(from, to)).toMatch(/„Sync ausstehend“/);
+    expect(transitionWarning(from, to)).toMatch(/Manuelle Prüfung erforderlich/);
+  });
+
   it('erinnert beim Wiederöffnen der Kasse daran, Abrechnungen neu zu erzeugen', () => {
     expect(transitionWarning('CLOSED', 'ACTIVE')).toMatch(/neu erzeugen/);
+  });
+
+  it('sagt beim Wiederöffnen, dass die Abrechnungen gelöscht werden', () => {
+    expect(transitionWarning('CLOSED', 'ACTIVE')).toMatch(/Abrechnungen werden dabei gelöscht/);
   });
 
   it('nennt beim Aktivieren, dass Artikel danach gesperrt sind', () => {

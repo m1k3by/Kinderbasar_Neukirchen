@@ -66,13 +66,19 @@ describe('GET /api/cakes', () => {
     expect(json[0].cakeName).toBe('Schokoladenkuchen');
   });
 
-  it('returns list of cakes → 200 (seller, no seller PII included)', async () => {
+  // Die Registrierung ist offen: ein Verkäufer-Token darf die Nummern der anderen nicht lesen.
+  it('Nicht-Admin: Kuchennamen mit mine statt sellerId, keine fremde Nummer in der Antwort', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    prismaMock.cake.findMany.mockResolvedValue([{ id: 1, cakeName: 'Schokoladenkuchen', sellerId: 1234 }]);
+    prismaMock.cake.findMany.mockResolvedValue([
+      { id: 1, cakeName: 'Schokoladenkuchen', sellerId: 1234 },
+      { id: 2, cakeName: 'Käsekuchen', sellerId: 5678 },
+    ]);
     const res = await GET(makeGetRequest());
     expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json).toHaveLength(1);
+    expect(await res.json()).toEqual([
+      { id: 1, cakeName: 'Schokoladenkuchen', mine: true },
+      { id: 2, cakeName: 'Käsekuchen', mine: false },
+    ]);
     expect(prismaMock.cake.findMany).toHaveBeenCalledWith({
       where: { basarId: BASAR },
       select: { id: true, cakeName: true, sellerId: true },
@@ -122,6 +128,26 @@ describe('POST /api/cakes', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     const res = await POST(makePostRequest({ sellerId: 1234, basarId: BASAR }));
     expect(res.status).toBe(400);
+  });
+
+  it.each([
+    ['eine Zahl', 42],
+    ['ein Objekt', { name: 'Torte' }],
+    ['nur Leerzeichen', '   '],
+    ['länger als 100 Zeichen', 'K'.repeat(101)],
+  ])('400 und nichts geschrieben, wenn cakeName %s ist', async (_case, cakeName) => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    const res = await POST(makePostRequest({ cakeName, sellerId: 1234, basarId: BASAR }));
+    expect(res.status).toBe(400);
+    expect(prismaMock.cake.create).not.toHaveBeenCalled();
+  });
+
+  it('speichert cakeName ohne Leerzeichen am Rand, 100 Zeichen gehen', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.cake.create.mockResolvedValue(fakeCake);
+    const res = await POST(makePostRequest({ cakeName: ` ${'K'.repeat(100)} `, sellerId: 1234, basarId: BASAR }));
+    expect(res.status).toBe(200);
+    expect(prismaMock.cake.create.mock.calls[0][0].data.cakeName).toBe('K'.repeat(100));
   });
 
   it('returns 400 when sellerId is missing', async () => {
@@ -207,6 +233,17 @@ describe('PUT /api/cakes', () => {
       body: JSON.stringify({ cakeName: 'Torte' }),
     }));
     expect(res.status).toBe(400);
+  });
+
+  it('400 und nichts geschrieben, wenn cakeName kein Text ist', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    const res = await PUT(new Request('http://localhost/api/cakes', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 1, cakeName: 42 }),
+    }));
+    expect(res.status).toBe(400);
+    expect(prismaMock.cake.update).not.toHaveBeenCalled();
   });
 
   it('updates cake and returns it → 200 (admin)', async () => {

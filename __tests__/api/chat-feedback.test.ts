@@ -19,6 +19,9 @@ const prismaMock = vi.hoisted(() => ({
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
+const rateLimitMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock('@/app/lib/rateLimit', () => ({ rateLimit: rateLimitMock }));
+
 import { GET, POST, PATCH } from '@/app/api/chat-feedback/route';
 
 function makePostRequest(body: object) {
@@ -95,6 +98,38 @@ describe('POST /api/chat-feedback', () => {
         resultType: 'answer',
       },
     });
+  });
+
+  // Jede Frage schreibt eine Zeile. Ohne Grenze je Konto füllt ein Skript die Tabelle.
+  it('429 und nichts geschrieben, wenn das Konto sein Limit erreicht hat', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    rateLimitMock.mockResolvedValueOnce(false);
+    const res = await POST(makePostRequest({ question: 'Wie?', resultType: 'none' }));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: 'Zu viele Fragen in kurzer Zeit. Bitte später erneut versuchen.' });
+    expect(rateLimitMock).toHaveBeenCalledWith('chat-feedback:seller:1234', { maxRequests: 60, windowMs: 15 * 60 * 1000 });
+    expect(prismaMock.chatLog.create).not.toHaveBeenCalled();
+  });
+
+  it('zählt den Admin unter einem eigenen Schlüssel', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.chatLog.create.mockResolvedValue(fakeLog);
+    await POST(makePostRequest({ question: 'Wie?', resultType: 'none' }));
+    expect(rateLimitMock).toHaveBeenCalledWith('chat-feedback:admin', { maxRequests: 60, windowMs: 15 * 60 * 1000 });
+  });
+
+  // matchedFaqId kommt aus findAnswer() über app/data/faq.ts. Eine andere Id ist kein Treffer,
+  // sondern beliebiger Text ohne Längengrenze in der Datenbank.
+  it.each([
+    ['unbekannte Id', 'gibt-es-nicht'],
+    ['überlange Id', 'x'.repeat(10_000)],
+    ['keine Zeichenkette', 42],
+  ])('400 für matchedFaqId (%s), nichts geschrieben', async (_name, matchedFaqId) => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    const res = await POST(makePostRequest({ question: 'Wie?', matchedFaqId, resultType: 'answer' }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Unbekannte matchedFaqId' });
+    expect(prismaMock.chatLog.create).not.toHaveBeenCalled();
   });
 
   it('allows an omitted matchedFaqId (suggestions/none results)', async () => {

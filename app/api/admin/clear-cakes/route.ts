@@ -19,10 +19,10 @@ export async function POST(request: NextRequest) {
       message: `Alle Kuchen dieses Basars wurden gelöscht. ${result.count} Einträge entfernt.`,
       count: result.count,
     });
-  } catch (error: any) {
-    console.error('Error clearing cakes:', error);
+  } catch (error) {
+    console.error('POST /api/admin/clear-cakes error:', error);
     return NextResponse.json(
-      { error: 'Fehler beim Löschen der Kuchen: ' + error.message },
+      { error: 'Fehler beim Löschen der Kuchen' },
       { status: 500 }
     );
   }

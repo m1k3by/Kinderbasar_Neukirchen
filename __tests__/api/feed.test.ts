@@ -1,11 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const prismaMock = vi.hoisted(() => ({ post: { findMany: vi.fn() } }));
+const prismaMock = vi.hoisted(() => ({ post: { findMany: vi.fn() }, $queryRaw: vi.fn() }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
 import { GET } from '@/app/feed.xml/route';
 
 const get = () => GET(new Request('https://basar.example/feed.xml'));
+
+/** SQL-Text des getaggten Template-Aufrufs, normalisiert auf einfache Leerzeichen. */
+function sqlOfQueryRaw(): string {
+  const strings = prismaMock.$queryRaw.mock.calls[0][0] as string[];
+  return strings.join(' ? ').replace(/\s+/g, ' ').trim();
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -15,10 +21,13 @@ beforeEach(() => {
       title: `T <&> "'`,
       body: 'Zeile <b>1</b> & 2',
       fileType: 'image/png',
-      fileData: Buffer.from('%PDF-xyz'),
       publishedAt: new Date('2026-11-01T10:00:00Z'),
     },
-    { id: 'b2', title: 'Ohne Datei', body: 'x', fileType: null, fileData: null, publishedAt: new Date('2026-10-01T10:00:00Z') },
+    { id: 'b2', title: 'Ohne Datei', body: 'x', fileType: null, publishedAt: new Date('2026-10-01T10:00:00Z') },
+  ]);
+  prismaMock.$queryRaw.mockResolvedValue([
+    { id: 'a1', fileSize: 8 },
+    { id: 'b2', fileSize: null },
   ]);
 });
 
@@ -29,6 +38,30 @@ describe('GET /feed.xml', () => {
     expect(arg.where).toEqual({ isPublished: true });
     expect(arg.orderBy).toEqual({ publishedAt: 'desc' });
     expect(arg.take).toBe(20);
+  });
+
+  // Der Feed ist öffentlich. Mit fileData lud jeder Abruf bis zu 20 Anhänge zu je 4 MB, nur
+  // um deren Länge zu drucken.
+  it('lädt keine Dateiinhalte, die Länge kommt aus einer einzigen Abfrage mit octet_length', async () => {
+    await get();
+    expect(prismaMock.post.findMany.mock.calls[0][0].select).toEqual({
+      id: true, title: true, body: true, fileType: true, publishedAt: true,
+    });
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(sqlOfQueryRaw()).toBe('SELECT id, octet_length("fileData") AS "fileSize" FROM "Post" WHERE id IN ( ? )');
+    expect(prismaMock.$queryRaw.mock.calls[0][1].values).toEqual(['a1', 'b2']);
+  });
+
+  it('ohne Beiträge keine Längenabfrage', async () => {
+    prismaMock.post.findMany.mockResolvedValue([]);
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('Cache-Control für CDN-Cache', async () => {
+    const res = await get();
+    expect(res.headers.get('Cache-Control')).toBe('public, s-maxage=300, stale-while-revalidate=600');
   });
 
   it('Content-Type RSS und absolute URLs', async () => {
@@ -59,8 +92,9 @@ describe('GET /feed.xml', () => {
 
   it('enclosure: fileType null (Altzeile) -> application/pdf', async () => {
     prismaMock.post.findMany.mockResolvedValue([
-      { id: 'c3', title: 'Alt', body: 'x', fileType: null, fileData: Buffer.from('%PDF-'), publishedAt: new Date() },
+      { id: 'c3', title: 'Alt', body: 'x', fileType: null, publishedAt: new Date() },
     ]);
+    prismaMock.$queryRaw.mockResolvedValue([{ id: 'c3', fileSize: 5 }]);
     const xml = await (await get()).text();
     expect(xml).toContain('type="application/pdf" length="5"');
   });

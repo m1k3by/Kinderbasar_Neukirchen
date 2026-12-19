@@ -3,6 +3,21 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import type { NavLink } from '../lib/navLinks';
+import { articleCacheKeysToClearOnLogout } from '../lib/scanCache';
+
+/**
+ * Löscht beim Logout den Artikelcache der Kasse (Namen aller Verkäufer) vom Gerät. Best effort:
+ * ein Fehler hier darf die Abmeldung nicht aufhalten, der Cache bleibt dann bis zum nächsten
+ * Logout liegen. Offline-Verkäufe und Warenkorb bleiben, siehe articleCacheKeysToClearOnLogout.
+ */
+async function clearArticleCachesBestEffort(): Promise<void> {
+  try {
+    const { keys, delMany } = await import('idb-keyval');
+    await delMany(articleCacheKeysToClearOnLogout((await keys()).map(String)));
+  } catch (error) {
+    console.warn('Artikelcache beim Logout nicht gelöscht:', error);
+  }
+}
 
 interface HeaderProps {
   title?: string;
@@ -39,6 +54,7 @@ export default function Header({
     setIsMenuOpen(false);
     fetch('/api/logout', { method: 'POST' })
       .catch(() => {})
+      .then(clearArticleCachesBestEffort)
       .finally(() => {
         window.location.href = '/';
       });

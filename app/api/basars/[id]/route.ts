@@ -25,7 +25,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         // `basarSellers` darunter ist bewusst *ungefiltert*: die Adminsicht zeigt auch
         // Abgemeldete (mit Kennzeichen „inaktiv"). Wer die Laenge der Liste meint, darf
         // deshalb nicht diese Zahl nehmen.
-        _count: { select: { basarSellers: { where: { isActive: true } }, sales: true } },
+        _count: { select: { basarSellers: { where: { isActive: true } } } },
         ...(isAdmin
           ? {
               basarSellers: {
@@ -44,7 +44,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       },
     });
 
-    if (!basar) return NextResponse.json({ error: 'Basar nicht gefunden' }, { status: 404 });
+    // Ein Entwurf existiert für Nicht-Admins nicht: dieselbe Antwort wie eine unbekannte Id.
+    if (!basar || (!isAdmin && basar.status === 'DRAFT')) {
+      return NextResponse.json({ error: 'Basar nicht gefunden' }, { status: 404 });
+    }
 
     // Testbasar: nur Admin und Eingeladene, sonst 404 (app/lib/basarAccess.ts). Auf dem eben
     // geladenen Basar statt einer zweiten Abfrage – aber vor jeder Ausgabe.

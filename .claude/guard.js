@@ -25,13 +25,19 @@ process.stdin.on('data', d => (raw += d)).on('end', () => {
          'Fuer einen Vergleich mit HEAD reicht: git show HEAD:<datei>');
   }
 
-  // 3. db push fuehrt die Migrations-SQL nicht aus - produktiv fehlen Seeds und Backfills.
-  if (/prisma\s+db\s+push|npm run db:push/.test(cmd)) {
+  // 3. Schreibt Schema oder Daten in die Datenbank aus .env: db push fuehrt die Migrations-SQL
+  // nicht aus, migrate reset/dev und db execute/seed aendern Daten, migrate deploy fuehrt
+  // offene Migrationen aus, migrate resolve schreibt in `_prisma_migrations`, `npm run build`
+  // ruft `prisma migrate deploy` auf. Eine Versionsangabe (`prisma@6`) umgeht die Regel nicht.
+  // Ein `npm run build` mit Pipe faengt schon Regel 1.
+  if (/prisma(@[\w.-]+)?\s+(db\s+(push|execute|seed)|migrate\s+(reset|dev|deploy|resolve))\b|npm run (db:push|db:migrate|build)\b/.test(cmd)) {
     const url = ['.env.local', '.env'].map(readUrl).find(Boolean) || '';
     if (url && !/localhost|127\.0\.0\.1/.test(url)) {
       fail('Ziel ist keine lokale Datenbank: ' + url.replace(/:[^:@/]*@/, ':***@') + '\n' +
-           '`db push` gleicht nur das Schema ab und fuehrt die Migrations-SQL nicht aus.\n' +
-           'Produktiv gilt `prisma migrate deploy`. Siehe CLAUDE.md.');
+           'Der Befehl aendert Schema oder Daten dieser Datenbank (`db push`, `db execute`, `db seed`,\n' +
+           '`migrate reset`, `migrate dev`, `migrate deploy`, `migrate resolve`,\n' +
+           '`npm run build` mit `migrate deploy`). Lokal sind diese Befehle erlaubt.\n' +
+           'Produktiv gilt `prisma migrate deploy` im Vercel-Build. Siehe CLAUDE.md.');
     }
   }
 });

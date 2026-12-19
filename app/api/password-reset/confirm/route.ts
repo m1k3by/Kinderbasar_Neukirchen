@@ -1,29 +1,45 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/app/lib/prisma';
 import bcrypt from 'bcrypt';
+import { rateLimit } from '@/app/lib/rateLimit';
+import { getClientIp } from '@/app/lib/clientIp';
+import { hashResetToken } from '@/app/lib/auth';
+import { findPasswordProblem } from '@/app/lib/password';
 
 export async function POST(req: Request) {
-  try {
-    const { token, newPassword } = await req.json();
+  const ip = getClientIp(req);
 
-    if (!token || !newPassword) {
+  try {
+    // Gleiche IP-Grenze wie password-reset/request, vor dem Parsen: die Route ist offen und
+    // jeder Aufruf fragt die Datenbank nach dem Token.
+    if (!(await rateLimit(`password-reset-confirm:ip:${ip}`, { maxRequests: 50, windowMs: 15 * 60 * 1000 }))) {
+      return NextResponse.json(
+        { error: 'Zu viele Anfragen. Bitte versuchen Sie es später erneut.' },
+        { status: 429 }
+      );
+    }
+
+    // Kaputtes JSON oder falsche Typen sind kein Serverfehler: 400 ohne console.error, das
+    // je Aufruf eine ErrorLog-Zeile schreibt.
+    const body = await req.json().catch(() => null);
+    const token = body?.token;
+    const newPassword = body?.newPassword;
+
+    if (typeof token !== 'string' || typeof newPassword !== 'string' || !token || !newPassword) {
       return NextResponse.json(
         { error: 'Token und neues Passwort sind erforderlich' },
         { status: 400 }
       );
     }
 
-    // Passwort-Validierung
-    if (newPassword.length < 6) {
-      return NextResponse.json(
-        { error: 'Passwort muss mindestens 6 Zeichen lang sein' },
-        { status: 400 }
-      );
+    const passwordProblem = findPasswordProblem(newPassword);
+    if (passwordProblem) {
+      return NextResponse.json({ error: passwordProblem }, { status: 400 });
     }
 
     // Suche Seller mit diesem Token
     const seller = await prisma.seller.findUnique({
-      where: { resetToken: token },
+      where: { resetToken: hashResetToken(token) },
     });
 
     if (!seller) {
@@ -59,7 +75,7 @@ export async function POST(req: Request) {
     });
 
   } catch (error) {
-    console.error('Password reset confirm error:', error);
+    console.error('POST /api/password-reset/confirm error:', error);
     return NextResponse.json(
       { error: 'Ein Fehler ist aufgetreten. Bitte versuchen Sie es später erneut.' },
       { status: 500 }

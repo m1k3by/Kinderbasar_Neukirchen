@@ -1,7 +1,7 @@
 ﻿import { NextResponse } from 'next/server';
 import { prisma } from '../../lib/prisma';
 import { requireAuth } from '../../lib/apiAuth';
-import { parseArticleInput } from '../../lib/articleInput';
+import { parseArticleFields, parseArticleInput } from '../../lib/articleInput';
 
 // Form der `articles`-Projektion unten, soweit soldIn sie liest.
 type SoldArticleRow = {
@@ -37,8 +37,8 @@ export async function GET(request: Request) {
             status: true,
             soldAt: true,
             basarSeller: { select: { basarId: true, basar: { select: { title: true, eventDate: true } } } },
-            // Der gültige Verkauf – sein Preis kann vom Etikettenpreis abweichen (Kasse darf ihn
-            // im Warenkorb ändern). Gleiches Muster wie /api/admin/article-check.
+            // Der gültige Verkauf – Sale.salePrice ist der beim Verkauf gebuchte Betrag und muss
+            // nicht dem heutigen Etikettenpreis entsprechen. Gleiches Muster wie /api/admin/article-check.
             sales: {
               where: { isCancelled: false },
               orderBy: { soldAt: 'desc' },
@@ -143,7 +143,7 @@ export async function PATCH(request: Request) {
       }, { status: 400 });
     }
 
-    const parsed = parseArticleInput({ ...body, price: oldCents / 100 });
+    const parsed = parseArticleFields(body);
     if ('error' in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
     // Preis bleibt unangetastet; Tags gehören nur zum Archiv-Eintrag, Article hat keine.

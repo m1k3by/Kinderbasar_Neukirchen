@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../lib/prisma';
 import { requireAuth, requireAdmin } from '../../lib/apiAuth';
+import { rateLimit } from '../../lib/rateLimit';
+import { faqData } from '../../data/faq';
+
+// Jede Frage schreibt eine ChatLog-Zeile; die Grenze je Konto hält die Tabelle klein.
+const CHAT_LOG_LIMIT = { maxRequests: 60, windowMs: 15 * 60 * 1000 };
+const FAQ_IDS = new Set(faqData.map((item) => item.id));
 
 const VALID_RESULT_TYPES = ['answer', 'suggestions', 'none'] as const;
 type ResultType = (typeof VALID_RESULT_TYPES)[number];
@@ -17,6 +23,11 @@ export async function POST(request: Request) {
     if (authResult.response) return authResult.response;
     const { auth } = authResult;
 
+    const account = auth.sellerId ? `seller:${auth.sellerId}` : auth.role;
+    if (!(await rateLimit(`chat-feedback:${account}`, CHAT_LOG_LIMIT))) {
+      return NextResponse.json({ error: 'Zu viele Fragen in kurzer Zeit. Bitte später erneut versuchen.' }, { status: 429 });
+    }
+
     const body = await request.json();
     const { question, matchedFaqId, resultType } = body;
 
@@ -26,13 +37,16 @@ export async function POST(request: Request) {
     if (!isValidResultType(resultType)) {
       return NextResponse.json({ error: 'Ungültiger resultType' }, { status: 400 });
     }
+    if (matchedFaqId != null && !FAQ_IDS.has(matchedFaqId)) {
+      return NextResponse.json({ error: 'Unbekannte matchedFaqId' }, { status: 400 });
+    }
 
     const log = await prisma.chatLog.create({
       data: {
         sellerId: auth.sellerId ?? null,
         role: auth.role,
         question: question.slice(0, 300),
-        matchedFaqId: typeof matchedFaqId === 'string' ? matchedFaqId : null,
+        matchedFaqId: matchedFaqId ?? null,
         resultType,
       },
     });

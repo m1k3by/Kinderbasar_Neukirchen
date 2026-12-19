@@ -87,6 +87,67 @@ describe('buildBasarData – create mode', () => {
     if (!result.ok) expect(result.error).toMatch(/deliveryStart/);
   });
 
+  // Basar.entryFee ist Decimal(6,2): 10000 passt nicht in die Spalte und gäbe einen 500er.
+  it('entryFee: 9999.99 geht, 10000 nicht', () => {
+    const fits = buildBasarData({ title: 'Basar', dateFriday: '2025-06-13', entryFee: 9999.99 }, 'create');
+    const tooBig = buildBasarData({ title: 'Basar', dateFriday: '2025-06-13', entryFee: 10000 }, 'create');
+    expect(fits.ok).toBe(true);
+    expect(tooBig.ok).toBe(false);
+    if (!tooBig.ok) expect(tooBig.error).toMatch(/9999\.99/);
+  });
+
+  it.each([
+    ['maxSellers', '12abc'],
+    ['maxSellers', '12.5'],
+    ['maxArticlesPerEmployee', '7x'],
+    ['entryFee', '2,50'],
+    ['commissionPercent', '15%'],
+  ])('lehnt %s = "%s" ab, statt nur den Zahlanfang zu lesen', (field, value) => {
+    const result = buildBasarData({ title: 'Basar', dateFriday: '2025-06-13', [field]: value }, 'create');
+    expect(result.ok).toBe(false);
+  });
+
+  it('nimmt Zahlen als String aus dem Formular weiterhin an', () => {
+    const result = buildBasarData(
+      { title: 'Basar', dateFriday: '2025-06-13', maxSellers: '120', entryFee: '2.50', maxArticlesPerEmployee: '30' },
+      'create'
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.maxSellers).toBe(120);
+      expect(result.data.entryFee).toBe(2.5);
+      expect(result.data.maxArticlesPerEmployee).toBe(30);
+    }
+  });
+
+  it('lehnt ein Fenster ab, dessen Ende vor dem Anfang liegt, und nennt beide Felder', () => {
+    const result = buildBasarData(
+      { title: 'Basar', dateFriday: '2025-06-13', deliveryStart: '2025-06-12T18:00', deliveryEnd: '2025-06-12T16:00' },
+      'create'
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/deliveryEnd/);
+      expect(result.error).toMatch(/deliveryStart/);
+    }
+  });
+
+  it('lehnt ein Fenster mit Ende gleich Anfang ab', () => {
+    const result = buildBasarData(
+      { title: 'Basar', dateFriday: '2025-06-13', pickupStart2: '2025-06-14T16:00', pickupEnd2: '2025-06-14T16:00' },
+      'create'
+    );
+    expect(result.ok).toBe(false);
+  });
+
+  it('nimmt ein Fenster mit Ende nach dem Anfang an', () => {
+    const result = buildBasarData(
+      { title: 'Basar', dateFriday: '2025-06-13', activationSellerStart: '2025-06-01T08:00', activationSellerEnd: '2025-06-10T20:00' },
+      'create'
+    );
+    expect(result.ok).toBe(true);
+  });
+
   it('treats an empty string window field as "clear" (null), not an error', () => {
     const result = buildBasarData(
       { title: 'Basar', dateFriday: '2025-06-13', deliveryStart: '' },

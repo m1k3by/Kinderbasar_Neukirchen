@@ -3,12 +3,13 @@ import { prisma } from '../../../lib/prisma';
 import { requireAdmin } from '../../../lib/apiAuth';
 import { normalizeEmail } from '../../../lib/auth';
 import { employeeStatusData } from '../../../lib/employeeRole';
+import { getClientIp } from '../../../lib/clientIp';
 
 export async function PUT(request: NextRequest) {
   const authResult = await requireAdmin();
   if (authResult.response) return authResult.response;
 
-  const ip = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
+  const ip = getClientIp(request);
   
   try {
     const body = await request.json();
@@ -46,6 +47,15 @@ export async function PUT(request: NextRequest) {
       });
       return NextResponse.json(
         { error: 'Fehlende Pflichtfelder: email, firstName, lastName' },
+        { status: 400 }
+      );
+    }
+
+    // Required, not defaulted: !!undefined would demote an employee and drop isOrga.
+    if (typeof isEmployee !== 'boolean') {
+      console.log('[EDIT-USER] Failed: isEmployee is not a boolean', { sellerId, ip });
+      return NextResponse.json(
+        { error: 'isEmployee muss true oder false sein' },
         { status: 400 }
       );
     }
@@ -126,12 +136,7 @@ export async function PUT(request: NextRequest) {
     });
 
   } catch (error: any) {
-    console.error('[EDIT-USER] Exception:', {
-      error: error.message,
-      code: error.code,
-      stack: error.stack?.substring(0, 200),
-      ip
-    });
+    console.error('PUT /api/admin/edit-user error:', error, { ip });
 
     if (error.code === 'P2002') {
       return NextResponse.json(

@@ -26,7 +26,6 @@ const fakeSeller = {
   firstName: 'Max',
   lastName: 'Muster',
   email: 'm@b.de',
-  sellerStatusActive: true,
   isEmployee: false,
   isCashier: false,
   createdAt: new Date(),
@@ -130,7 +129,9 @@ describe('GET /api/sellers', () => {
     const res = await GET(makeRequest('?limit=2'));
     const json = await res.json();
     expect(json.sellers).toHaveLength(2);
-    expect(json.nextCursor).toBe(1002);
+    // Die nächste Seite beginnt mit `cursor` + `skip: 1` hinter der letzten gelieferten Zeile.
+    // Der Cursor auf der abgeschnittenen Zeile (1002) überspränge sie.
+    expect(json.nextCursor).toBe(1001);
   });
 
   it('builds a case-insensitive OR search filter over firstName/lastName/email (+ sellerId when numeric)', async () => {

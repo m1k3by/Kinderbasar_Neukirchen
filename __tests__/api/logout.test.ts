@@ -22,4 +22,11 @@ describe('POST /api/logout', () => {
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.sameSite).toBe('lax');
   });
+
+  // Verkäufer- und Mitarbeiterseiten lesen die Nummer aus diesem Cookie. Blieb es stehen,
+  // zeigten sie nach dem Logout die Nummer des letzten Nutzers.
+  it('löscht auch das sellerId-Cookie, mit den Optionen aus dem Login (lesbar für den Client)', async () => {
+    const cookie = (await POST()).cookies.get('sellerId');
+    expect(cookie).toMatchObject({ value: '', maxAge: 0, path: '/', sameSite: 'lax', httpOnly: false });
+  });
 });

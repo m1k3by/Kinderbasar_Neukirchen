@@ -37,7 +37,7 @@ export async function GET(
 
     return NextResponse.json({ qrCode });
   } catch (error) {
-    console.error('Error generating QR code:', error);
+    console.error('GET /api/sellers/[id]/qr error:', error);
     return NextResponse.json(
       { error: 'Failed to generate QR code' },
       { status: 500 }

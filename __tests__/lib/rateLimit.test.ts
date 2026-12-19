@@ -88,6 +88,45 @@ describe('rateLimit (in-memory fallback – no Upstash env vars configured)', ()
   });
 });
 
+// Ohne Upstash zählt jede Serverless-Instanz für sich: die Grenzen wirken in Produktion dann
+// nur scheinbar. Das soll laut auffallen, ohne Anfragen scheitern zu lassen.
+describe('rateLimit – Produktion ohne Upstash-Variablen', () => {
+  let rateLimit: typeof import('@/app/lib/rateLimit').rateLimit;
+  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.resetModules();
+    ({ rateLimit } = await import('@/app/lib/rateLimit'));
+  });
+
+  afterEach(() => {
+    delete process.env.VERCEL_ENV;
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('meldet einmal je Instanz per console.error und lässt die Anfragen durch', async () => {
+    process.env.VERCEL_ENV = 'production';
+
+    expect(await rateLimit('prod-warn-01', { maxRequests: 5, windowMs: 60_000 })).toBe(true);
+    expect(await rateLimit('prod-warn-02', { maxRequests: 5, windowMs: 60_000 })).toBe(true);
+
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    expect(consoleErrorSpy).toHaveBeenCalledWith('rateLimit error:', expect.any(Error));
+    expect((consoleErrorSpy.mock.calls[0][1] as Error).message).toContain('UPSTASH_REDIS_REST_URL');
+  });
+
+  it('meldet nichts außerhalb der Produktion (Preview, lokal, Tests)', async () => {
+    process.env.VERCEL_ENV = 'preview';
+
+    await rateLimit('prod-warn-03', { maxRequests: 5, windowMs: 60_000 });
+
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('rateLimit (Upstash-backed – UPSTASH_REDIS_REST_URL/TOKEN configured)', () => {
   let rateLimit: typeof import('@/app/lib/rateLimit').rateLimit;
 

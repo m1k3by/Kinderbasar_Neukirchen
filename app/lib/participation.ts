@@ -24,6 +24,11 @@ export interface ParticipationRow {
   isActive: boolean;
 }
 
+/** isParticipating() als Prisma-Filter auf BasarSeller. */
+export const participatingBasarSellerWhere = {
+  OR: [{ isActive: true }, { seller: { isOrga: true } }],
+};
+
 export function isParticipating(
   seller: ParticipationSeller | null | undefined,
   participation: ParticipationRow | null | undefined

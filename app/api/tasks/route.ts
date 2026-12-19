@@ -21,10 +21,15 @@ export async function GET(request: Request) {
     const denied = await requireBasarAccess(auth, basarId);
     if (denied) return denied;
 
+    const isAdmin = auth.role === 'admin';
+    if (!isAdmin && !auth.sellerId) {
+      return NextResponse.json({ error: 'Nicht autorisiert' }, { status: 401 });
+    }
+
     // Task selbst ist basarübergreifend (dieselben Schichten jeden Basar), nur die
-    // Anmeldungen werden auf den Basar eingegrenzt. Die Seiten zählen signups.length –
-    // ein zusätzliches _count wäre dieselbe Zahl doppelt und die nächste Gelegenheit,
-    // dass beide auseinanderlaufen.
+    // Anmeldungen werden auf den Basar eingegrenzt. Die Registrierung ist offen: Nicht-Admins
+    // bekommen nur ihre eigenen Anmeldungen, ohne Namen. Die Belegung zählt deshalb _count,
+    // nicht signups.length – die Liste ist für sie nicht mehr vollständig.
     const tasks = await prisma.task.findMany({
       select: {
         id: true,
@@ -34,20 +39,16 @@ export async function GET(request: Request) {
         timeTo: true,
         capacity: true,
         createdAt: true,
-        signups: {
-          where: { basarId },
-          select: {
-            sellerId: true,
-            seller: {
-              select: {
-                firstName: true,
-                lastName: true,
-                // Only admins may see which email address a signup belongs to
-                ...(auth.role === 'admin' ? { email: true } : {}),
-              },
+        _count: { select: { signups: { where: { basarId } } } },
+        signups: isAdmin
+          ? {
+              where: { basarId },
+              select: { sellerId: true, seller: { select: { firstName: true, lastName: true, email: true } } },
+            }
+          : {
+              where: { basarId, sellerId: auth.sellerId },
+              select: { sellerId: true },
             },
-          },
-        },
       },
       orderBy: {
         createdAt: 'asc',
@@ -56,7 +57,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json(tasks);
   } catch (error: any) {
-    console.error('Error fetching tasks:', error);
+    console.error('GET /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Aufgaben' },
       { status: 500 }
@@ -79,10 +80,10 @@ export async function POST(request: Request) {
       );
     }
 
-    // Validate capacity is a positive number
-    if (typeof body.capacity !== 'number' || body.capacity <= 0) {
+    // Task.capacity is Int
+    if (!Number.isInteger(body.capacity) || body.capacity <= 0) {
       return NextResponse.json(
-        { error: 'Kapazität muss eine positive Zahl sein' },
+        { error: 'Kapazität muss eine ganze Zahl größer 0 sein' },
         { status: 400 }
       );
     }
@@ -99,7 +100,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(task);
   } catch (error: any) {
-    console.error('Error creating task:', error);
+    console.error('POST /api/tasks error:', error);
 
     return NextResponse.json(
       { error: 'Fehler beim Erstellen der Aufgabe' },
@@ -131,10 +132,10 @@ export async function PUT(request: Request) {
       );
     }
 
-    // Validate capacity is a positive number
-    if (typeof capacity !== 'number' || capacity <= 0) {
+    // Task.capacity is Int
+    if (!Number.isInteger(capacity) || capacity <= 0) {
       return NextResponse.json(
-        { error: 'Kapazität muss eine positive Zahl sein' },
+        { error: 'Kapazität muss eine ganze Zahl größer 0 sein' },
         { status: 400 }
       );
     }
@@ -152,7 +153,7 @@ export async function PUT(request: Request) {
 
     return NextResponse.json(task);
   } catch (error: any) {
-    console.error('Error updating task:', error);
+    console.error('PUT /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Aktualisieren der Aufgabe' },
       { status: 500 }
@@ -175,14 +176,23 @@ export async function DELETE(request: Request) {
       );
     }
 
-    // Delete task (cascade will delete signups automatically)
+    // Die Aufgabe gilt für alle Basare. Ein Löschen nähme per Cascade auch die Helfer-Einträge
+    // beendeter Basare mit; deshalb erst löschen, wenn keine Einträge mehr bestehen.
+    const signupCount = await prisma.taskSignup.count({ where: { taskId: id } });
+    if (signupCount > 0) {
+      return NextResponse.json(
+        { error: `Die Aufgabe hat noch ${signupCount} Helfer-Einträge (über alle Basare, auch beendete) und wird deshalb nicht gelöscht.` },
+        { status: 409 }
+      );
+    }
+
     await prisma.task.delete({
       where: { id },
     });
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
-    console.error('Error deleting task:', error);
+    console.error('DELETE /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Löschen der Aufgabe' },
       { status: 500 }

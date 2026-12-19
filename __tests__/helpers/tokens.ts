@@ -27,6 +27,23 @@ export const cashierToken = (sellerId: number) =>
     { expiresIn: '1d' }
   );
 
+/** Gültiges Token, das vor einer Stunde ausgestellt wurde – etwa für den Vorbesitzer einer Nummer. */
+export const sellerTokenIssuedHourAgo = (sellerId: number, opts?: { isCashier?: boolean }) =>
+  jwt.sign(
+    {
+      sellerId,
+      role: opts?.isCashier ? 'employee' : 'seller',
+      isEmployee: opts?.isCashier ?? false,
+      isCashier: opts?.isCashier ?? false,
+      iat: Math.floor(Date.now() / 1000) - 3600,
+    },
+    SECRET,
+    { expiresIn: '1d' }
+  );
+
+/** Anlagezeitpunkt eines Kontos, das lange vor jedem Test-Token existiert. */
+export const ACCOUNT_CREATED_AT = new Date('2026-01-01T00:00:00Z');
+
 export const expiredToken = () =>
   jwt.sign({ role: 'seller', sellerId: 1 }, SECRET, { expiresIn: 0 });
 

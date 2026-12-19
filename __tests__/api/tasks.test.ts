@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import jwt from 'jsonwebtoken';
 import { adminToken, sellerToken } from '../helpers/tokens';
 
 // ─── next/headers mock ────────────────────────────────────────────────────────
@@ -20,6 +21,7 @@ const prismaMock = vi.hoisted(() => ({
     update: vi.fn(),
     delete: vi.fn(),
   },
+  taskSignup: { count: vi.fn() },
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
@@ -67,29 +69,35 @@ describe('GET /api/tasks', () => {
   // Das gemockte findMany ignoriert die Projektion, deshalb sagt die Antwort selbst nichts
   // über sie aus – geprüft werden muss das Argument. Genau diese Lücke hat /admin/tasks
   // monatelang "0 / 8 Helfer" anzeigen lassen, nachdem ein Feld aus dem select verschwand.
-  it('grenzt die Anmeldungen auf den Basar ein und liefert sie mit', async () => {
+  // Die Registrierung ist offen: ein Verkäufer-Token darf keine Namen und Nummern anderer
+  // Helfer lesen. Die Helferseite braucht nur die Belegung und die eigenen Einträge.
+  it('Nicht-Admin: nur die eigenen Anmeldungen ohne Namen, die Belegung aus _count des Basars', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     prismaMock.task.findMany.mockResolvedValue([fakeTask]);
     await GET(makeRequest('GET'));
     const args = prismaMock.task.findMany.mock.calls[0][0];
-    expect(args.select.signups.where).toEqual({ basarId: BASAR });
-    expect(args.select.signups.select.sellerId).toBe(true);
+    expect(args.select.signups).toEqual({ where: { basarId: BASAR, sellerId: 1234 }, select: { sellerId: true } });
+    expect(args.select._count).toEqual({ select: { signups: { where: { basarId: BASAR } } } });
     expect(args.select.capacity).toBe(true);
   });
 
-  it('liefert Helfer-E-Mails nur an Admins', async () => {
-    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    prismaMock.task.findMany.mockResolvedValue([fakeTask]);
-    await GET(makeRequest('GET'));
-    expect(prismaMock.task.findMany.mock.calls[0][0].select.signups.select.seller.select.email)
-      .toBeUndefined();
-
-    vi.clearAllMocks();
+  it('Admin: alle Anmeldungen des Basars mit Namen und E-Mail, dazu _count', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.task.findMany.mockResolvedValue([fakeTask]);
     await GET(makeRequest('GET'));
-    expect(prismaMock.task.findMany.mock.calls[0][0].select.signups.select.seller.select.email)
-      .toBe(true);
+    const args = prismaMock.task.findMany.mock.calls[0][0];
+    expect(args.select.signups).toEqual({
+      where: { basarId: BASAR },
+      select: { sellerId: true, seller: { select: { firstName: true, lastName: true, email: true } } },
+    });
+    expect(args.select._count).toEqual({ select: { signups: { where: { basarId: BASAR } } } });
+  });
+
+  it('Nicht-Admin-Token ohne sellerId → 401, nichts gelesen', async () => {
+    cookiesGetMock.mockReturnValue({ value: jwt.sign({ role: 'seller' }, process.env.JWT_SECRET!) });
+    const res = await GET(makeRequest('GET'));
+    expect(res.status).toBe(401);
+    expect(prismaMock.task.findMany).not.toHaveBeenCalled();
   });
 
   it('returns 500 on DB error', async () => {
@@ -125,6 +133,14 @@ describe('POST /api/tasks', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     const res = await POST(makeRequest('POST', { title: 'Setup', day: 'Samstag', capacity: -1 }));
     expect(res.status).toBe(400);
+  });
+
+  // Task.capacity ist Int: 2.5 lässt Prisma werfen, die Antwort war 500.
+  it('400 und nichts geschrieben bei Kapazität als Kommazahl', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    const res = await POST(makeRequest('POST', { title: 'Setup', day: 'Samstag', capacity: 2.5 }));
+    expect(res.status).toBe(400);
+    expect(prismaMock.task.create).not.toHaveBeenCalled();
   });
 
   it('creates task and returns it → 200', async () => {
@@ -170,6 +186,13 @@ describe('PUT /api/tasks', () => {
     expect(res.status).toBe(400);
   });
 
+  it('400 und nichts geschrieben bei Kapazität als Kommazahl', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    const res = await PUT(makeRequest('PUT', { id: 'task-1', title: 'Setup', day: 'Samstag', capacity: 2.5 }));
+    expect(res.status).toBe(400);
+    expect(prismaMock.task.update).not.toHaveBeenCalled();
+  });
+
   it('updates task and returns it → 200', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.task.update.mockResolvedValue({ ...fakeTask, title: 'Updated' });
@@ -209,15 +232,32 @@ describe('DELETE /api/tasks', () => {
 
   it('deletes task and returns success', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.taskSignup.count.mockResolvedValue(0);
     prismaMock.task.delete.mockResolvedValue({});
     const res = await DELETE(makeRequest('DELETE', undefined, 'http://localhost/api/tasks?id=task-1'));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.success).toBe(true);
+    expect(prismaMock.task.delete).toHaveBeenCalledWith({ where: { id: 'task-1' } });
+  });
+
+  // Die Aufgabe gilt für alle Basare; ihre Helfer-Einträge, auch die beendeter Basare, gingen per
+  // Cascade mit. Gezählt wird über alle Basare, nicht nur den gerade gewählten.
+  it('409 und nichts gelöscht, solange Helfer-Einträge bestehen', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.taskSignup.count.mockResolvedValue(12);
+    const res = await DELETE(makeRequest('DELETE', undefined, 'http://localhost/api/tasks?id=task-1'));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: 'Die Aufgabe hat noch 12 Helfer-Einträge (über alle Basare, auch beendete) und wird deshalb nicht gelöscht.',
+    });
+    expect(prismaMock.taskSignup.count).toHaveBeenCalledWith({ where: { taskId: 'task-1' } });
+    expect(prismaMock.task.delete).not.toHaveBeenCalled();
   });
 
   it('returns 500 on DB error', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.taskSignup.count.mockResolvedValue(0);
     prismaMock.task.delete.mockRejectedValue(new Error('DB error'));
     const res = await DELETE(makeRequest('DELETE', undefined, 'http://localhost/api/tasks?id=task-1'));
     expect(res.status).toBe(500);

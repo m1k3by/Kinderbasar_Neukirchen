@@ -13,10 +13,10 @@ interface Task {
   timeTo?: string | null;
   capacity: number;
   createdAt: string;
-  // Die Helferzahl wird aus signups.length gezaehlt. Frueher stand hier ein optionales
-  // _count, das die API irgendwann nicht mehr lieferte – optionales Feld plus `|| 0` hiess:
-  // stumm immer 0 Helfer, ohne Fehler und ohne dass TypeScript etwas gemerkt haette.
-  signups?: { sellerId: number; seller: { firstName: string; lastName: string } }[];
+  // Die Helferzahl wird aus signups.length gezaehlt. Pflichtfeld ohne Rueckfallwert: GET
+  // /api/tasks liefert dem Admin alle Anmeldungen des Basars; fehlt das Feld, soll die Seite
+  // laut scheitern statt stumm 0 Helfer zu zeigen.
+  signups: { sellerId: number; seller: { firstName: string; lastName: string } }[];
 }
 
 interface Basar {
@@ -30,6 +30,9 @@ const STATUS_LABELS: Record<string, string> = {
   DRAFT: 'Vorbereitung', OPEN: 'Anmeldung offen', ACTIVE: 'Läuft', CLOSED: 'Beendet',
 };
 
+/** Obergrenze im Formular, gleich für Anlegen und Bearbeiten. */
+const MAX_TASK_CAPACITY = 150;
+
 export default function TasksManagementPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [basars, setBasars] = useState<Basar[]>([]);
@@ -37,6 +40,8 @@ export default function TasksManagementPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
+  // Anlegen-Knopf gesperrt, solange die Anfrage läuft: ein Doppelklick legte zwei Aufgaben an.
+  const [creating, setCreating] = useState(false);
   
   // Form state
   const [formData, setFormData] = useState({
@@ -110,6 +115,7 @@ export default function TasksManagementPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setCreating(true);
 
     try {
       const response = await fetch('/api/tasks', {
@@ -129,12 +135,14 @@ export default function TasksManagementPage() {
       fetchTasks();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setCreating(false);
     }
   };
 
   // Delete task
   const handleDelete = async (id: string) => {
-    if (!confirm('Möchtest du diesen Task wirklich löschen?')) return;
+    if (!confirm('Möchtest du diesen Task wirklich löschen? Solange Helfer-Einträge bestehen (auch aus beendeten Basaren), lehnt der Server das ab.')) return;
 
     try {
       const response = await fetch(`/api/tasks?id=${id}`, {
@@ -375,7 +383,7 @@ export default function TasksManagementPage() {
                   type="number"
                   required
                   min="1"
-                  max="150"
+                  max={MAX_TASK_CAPACITY}
                   value={formData.capacity}
                   onChange={(e) => setFormData({ ...formData, capacity: parseInt(e.target.value) })}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -385,9 +393,10 @@ export default function TasksManagementPage() {
               <div className="flex gap-3 pt-2">
                 <button
                   type="submit"
-                  className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+                  disabled={creating}
+                  className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-lg font-medium transition-colors disabled:opacity-50"
                 >
-                  Aufgabe anlegen
+                  {creating ? 'Wird angelegt…' : 'Aufgabe anlegen'}
                 </button>
                 <button
                   type="button"
@@ -424,13 +433,16 @@ export default function TasksManagementPage() {
               {tasks.map((task) => {
                 // Eine Quelle fuer alle fuenf Anzeigen unten – Zaehler und Balken koennen
                 // damit nicht auseinanderlaufen.
-                const signups = task.signups ?? [];
+                const { signups } = task;
                 const signupCount = signups.length;
                 return (
                 <div key={task.id} data-task-title={task.title} className="p-4 md:p-6 hover:bg-gray-50 transition-colors">
                   {editingTaskId === task.id ? (
-                    // Edit Mode
-                    <div className="space-y-4">
+                    // Edit Mode: ein <form>, damit der Browser required/min/max wie beim Anlegen prüft.
+                    <form
+                      onSubmit={(e) => { e.preventDefault(); handleUpdate(task.id); }}
+                      className="space-y-4"
+                    >
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-2">
                           Aufgabe / Schicht *
@@ -493,7 +505,7 @@ export default function TasksManagementPage() {
                           type="number"
                           required
                           min="1"
-                          max="50"
+                          max={MAX_TASK_CAPACITY}
                           value={editingTaskData.capacity}
                           onChange={(e) => setEditingTaskData({ ...editingTaskData, capacity: parseInt(e.target.value) })}
                           className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -502,19 +514,20 @@ export default function TasksManagementPage() {
 
                       <div className="flex gap-3">
                         <button
-                          onClick={() => handleUpdate(task.id)}
+                          type="submit"
                           className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
                         >
                           Speichern
                         </button>
                         <button
+                          type="button"
                           onClick={cancelEditing}
                           className="bg-gray-300 hover:bg-gray-400 text-gray-800 px-6 py-2 rounded-lg font-medium transition-colors"
                         >
                           Abbrechen
                         </button>
                       </div>
-                    </div>
+                    </form>
                   ) : (
                     // View Mode
                     <div className="flex flex-col md:flex-row md:justify-between md:items-start gap-4">

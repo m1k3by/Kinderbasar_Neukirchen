@@ -83,4 +83,14 @@ describe('settlementAmounts', () => {
     // 12,50 € Erlös: Provision 1,875 → 1,88; Ergebnis 10,62 → Auszahlung 10,60.
     expect(settlementAmounts(12.5, 15, 0)).toEqual({ commissionAmount: 1.88, netPayout: 10.6 });
   });
+
+  // Hält das heutige Verhalten fest, keine Zusage: ob in ganzen Cent gerechnet wird, entscheidet
+  // die Orga (review-befunde.md, L17). 1,50 × 0,15 × 100 ist in Gleitkomma 22,499999…, nicht 22,5.
+  // In ganzen Cent gerechnet wäre die Provision 0,23 und an manchen Beträgen die Auszahlung
+  // 10 Cent niedriger (9,70 € bei 15 %: heute 8,30, in Cent gerechnet 8,20).
+  it('heute: Provision mit Gleitkomma – an x,xx5-Grenzen 1 Cent zu niedrig', () => {
+    expect(settlementAmounts(1.5, 15, 0)).toEqual({ commissionAmount: 0.22, netPayout: 1.3 });
+    expect(settlementAmounts(9.7, 15, 0)).toEqual({ commissionAmount: 1.45, netPayout: 8.3 });
+    expect(settlementAmounts(2.6, 17.5, 0)).toEqual({ commissionAmount: 0.45, netPayout: 2.2 });
+  });
 });

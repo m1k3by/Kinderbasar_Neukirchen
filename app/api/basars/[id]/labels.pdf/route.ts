@@ -3,34 +3,13 @@ import { prisma } from '../../../../lib/prisma';
 import { requireAuth } from '../../../../lib/apiAuth';
 import { requireBasarAccess } from '../../../../lib/basarAccess';
 import { buildLabelSheet, buildCalibrationSheet, LABELS_PER_SHEET, type LabelData } from '../../../../lib/labels';
+import { pdfResponse, slug } from '../../../../lib/settlementPdf';
 
 // Etiketten-PDF wird serverseitig erzeugt, damit das Ergebnis auf jedem Gerät
 // identisch ist. Siehe docs/spec-etiketten-pdf.md – der frühere Weg über
 // window.print() lieferte auf iOS einen um 13 % geschrumpften Bogen.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-/** Dateinamen-tauglicher ASCII-Slug (Content-Disposition verträgt keine Umlaute). */
-function slug(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40) || 'basar';
-}
-
-function pdfResponse(bytes: ArrayBuffer, filename: string) {
-  return new Response(new Uint8Array(bytes), {
-    headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${filename}"`,
-      // Die Artikelliste ändert sich jederzeit; ein zwischengespeicherter Bogen
-      // führt zu Etiketten ohne Gegenstück in der Datenbank.
-      'Cache-Control': 'no-store',
-    },
-  });
-}
 
 // GET /api/basars/:id/labels.pdf – Etikettenbogen als PDF
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {

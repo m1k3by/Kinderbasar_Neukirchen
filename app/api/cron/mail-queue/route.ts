@@ -24,6 +24,12 @@ const ERROR_LOG_RETENTION_DAYS = 30;
  */
 const MAIL_QUEUE_RETENTION_DAYS = 30;
 
+/**
+ * Aufbewahrungsdauer im Chat-Protokoll des Hilfe-Assistenten (app/admin/hilfe). Ein Jahr deckt
+ * Frühjahrs- und Herbstbasar ab, damit offene Fragen beider Basare sichtbar bleiben.
+ */
+const CHAT_LOG_RETENTION_DAYS = 365;
+
 /** Zeitkonstanter Vergleich – ein `===` auf ein Geheimnis verrät es über die Laufzeit. */
 function secretMatches(provided: string, expected: string): boolean {
   const a = Buffer.from(provided);
@@ -59,12 +65,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Nicht autorisiert' }, { status: 401 });
   }
 
+  const started = Date.now();
+  let processed = 0;
+  let sent = 0;
+  let failed = 0;
+  // Own try: a failing drain must not skip the cleanup below.
+  let drainError: unknown = null;
   try {
-    const started = Date.now();
-    let processed = 0;
-    let sent = 0;
-    let failed = 0;
-
     for (let batch = 0; batch < MAX_BATCHES; batch++) {
       const result = await drainMailQueue();
       processed += result.processed;
@@ -80,7 +87,12 @@ export async function GET(request: Request) {
       if (result.sent === 0) break;
       if (Date.now() - started > DEADLINE_MS) break;
     }
+  } catch (error) {
+    drainError = error;
+    console.error('GET /api/cron/mail-queue drain error:', error, { processed, sent, failed });
+  }
 
+  try {
     // Aufraeumen des Fehlerprotokolls haengt hier mit dran statt an einem eigenen Cron:
     // ein taeglicher Lauf existiert schon, und Cron-Eintraege sind bei Vercel knapp. Ohne
     // das waechst die Tabelle unbegrenzt – sie wird bei jedem console.error beschrieben.
@@ -99,10 +111,16 @@ export async function GET(request: Request) {
       where: { status: 'SENT', createdAt: { lt: mailCutoff } },
     })).count;
 
-    console.log('[CRON] mail-queue:', { processed, sent, failed, prunedErrors, prunedMails });
-    return NextResponse.json({ processed, sent, failed, prunedErrors, prunedMails });
+    const chatCutoff = new Date(Date.now() - CHAT_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+    const prunedChatLogs = (await prisma.chatLog.deleteMany({ where: { createdAt: { lt: chatCutoff } } })).count;
+
+    console.log('[CRON] mail-queue:', { processed, sent, failed, prunedErrors, prunedMails, prunedChatLogs });
+    if (drainError) {
+      return NextResponse.json({ error: 'Interner Serverfehler' }, { status: 500 });
+    }
+    return NextResponse.json({ processed, sent, failed, prunedErrors, prunedMails, prunedChatLogs });
   } catch (error) {
-    console.error('GET /api/cron/mail-queue error:', error);
+    console.error('GET /api/cron/mail-queue cleanup error:', error);
     return NextResponse.json({ error: 'Interner Serverfehler' }, { status: 500 });
   }
 }

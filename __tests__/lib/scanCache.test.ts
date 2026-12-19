@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { articleCacheKey, articleCacheEtagKey, staleArticleCacheKeys } from '@/app/lib/scanCache';
+import { articleCacheKey, articleCacheEtagKey, staleArticleCacheKeys, articleCacheKeysToClearOnLogout } from '@/app/lib/scanCache';
+import { cartKey } from '@/app/lib/kasseCart';
 
 const A = 'cmsxe945n0006uteosw6ftmhk'; // aktueller Basar
 const B = 'cmold111n0006uteosw6ftmhk'; // vergangener Basar
@@ -34,5 +35,32 @@ describe('staleArticleCacheKeys', () => {
 
   it('kommt mit leerem Speicher klar', () => {
     expect(staleArticleCacheKeys([], A)).toEqual([]);
+  });
+});
+
+// Der Scan-Cache trägt die Namen aller Verkäufer und liegt auf Privatgeräten der Helfer.
+describe('articleCacheKeysToClearOnLogout', () => {
+  const pending = ['pending-sale-1700000000000-abc', 'pending-sale-1700000000001-def'];
+
+  it('nennt Datenliste und ETag jedes Basars', () => {
+    const keys = [articleCacheKey(A), articleCacheEtagKey(A), articleCacheKey(B), articleCacheEtagKey(B)];
+    expect(articleCacheKeysToClearOnLogout(keys)).toEqual(keys);
+  });
+
+  // An pending-sale-* hängt kassiertes, noch nicht übertragenes Geld: ein Logout darf es nie löschen.
+  it('lässt ausstehende Offline-Verkäufe stehen', () => {
+    const keys = [...pending, articleCacheKey(A)];
+    expect(articleCacheKeysToClearOnLogout(keys)).toEqual([articleCacheKey(A)]);
+  });
+
+  // app/lib/kasseCart.ts: der Warenkorb gilt pro Basar und muss Abmelden und Neuanmeldung
+  // überstehen (Basar 10/2026, über 100 Artikel neu gescannt).
+  it('lässt den Warenkorb stehen', () => {
+    const keys = [cartKey(A), articleCacheKey(A)];
+    expect(articleCacheKeysToClearOnLogout(keys)).toEqual([articleCacheKey(A)]);
+  });
+
+  it('kommt mit leerem Speicher klar', () => {
+    expect(articleCacheKeysToClearOnLogout([])).toEqual([]);
   });
 });

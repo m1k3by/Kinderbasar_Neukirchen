@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
+import { env } from './app/lib/env';
 
-const encodedSecret = new TextEncoder().encode(process.env.JWT_SECRET);
+const encodedSecret = new TextEncoder().encode(env.JWT_SECRET);
 
 /** Verifies the JWT signature (Edge Runtime compatible via jose). Returns null if
  *  missing, expired, or the signature doesn't verify. Route handlers still perform
  *  their own full verification – this middleware is defense-in-depth. */
 async function verifyJwt(token: string): Promise<Record<string, unknown> | null> {
   try {
-    const { payload } = await jwtVerify(token, encodedSecret);
+    const { payload } = await jwtVerify(token, encodedSecret, { algorithms: ['HS256'] });
     return payload as Record<string, unknown>;
   } catch {
     return null;

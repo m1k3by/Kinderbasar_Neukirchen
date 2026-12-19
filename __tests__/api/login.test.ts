@@ -14,6 +14,16 @@ const bcryptCompareMock = vi.hoisted(() => vi.fn());
 vi.mock('bcrypt', () => ({ default: { compare: bcryptCompareMock } }));
 
 import { POST } from '@/app/api/login/route';
+import { verifyToken } from '@/app/lib/auth';
+
+// Die Rechte stehen im Token, nicht im JSON der Antwort. Ein Test, der nur das JSON prüft,
+// bliebe grün, wenn ein Verkäufer ein Token mit role 'admin' bekäme.
+function sessionOf(res: Awaited<ReturnType<typeof POST>>) {
+  const token = res.cookies.get('token')?.value;
+  if (!token) throw new Error('Antwort setzt kein token-Cookie');
+  const { iat, exp, ...claims } = verifyToken(token) as Record<string, unknown> & { iat: number; exp: number };
+  return { claims, lifetimeSeconds: exp - iat };
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function makeRequest(body: object, ip = '127.0.0.1') {
@@ -36,6 +46,7 @@ describe('POST /api/login', () => {
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json).toMatchObject({ success: true, role: 'admin' });
+    expect(sessionOf(res)).toEqual({ claims: { role: 'admin' }, lifetimeSeconds: 3 * 24 * 60 * 60 });
   });
 
   it('admin cookie lives 3 days', async () => {
@@ -62,7 +73,23 @@ describe('POST /api/login', () => {
     prismaMock.seller.findUnique.mockResolvedValue(null);
     const res = await POST(makeRequest({ email: 'nobody@example.com', password: 'pw' }));
     expect(res.status).toBe(401);
-    expect((await res.json()).error).toBeDefined();
+    expect(await res.json()).toEqual({ error: 'Ungültige Anmeldedaten' });
+    expect(res.cookies.get('token')).toBeUndefined();
+  });
+
+  // Ohne Vergleich antwortet ein unbekanntes Konto um die Dauer eines bcrypt-Laufs schneller
+  // und verrät damit, welche Adressen registriert sind.
+  it.each([
+    ['unbekanntes Konto', null],
+    ['Konto ohne Passwort', { sellerId: 1234, email: 'seller@example.com', password: null, isEmployee: false, isCashier: false }],
+  ])('%s: genau ein bcrypt-Vergleich gegen einen festen Hash, dann 401', async (_name, seller) => {
+    prismaMock.seller.findUnique.mockResolvedValue(seller);
+
+    const res = await POST(makeRequest({ email: 'seller@example.com', password: 'pw' }));
+
+    expect(res.status).toBe(401);
+    expect(bcryptCompareMock).toHaveBeenCalledTimes(1);
+    expect(bcryptCompareMock).toHaveBeenCalledWith('pw', expect.stringMatching(/^\$2b\$10\$.{53}$/));
   });
 
   it('trims surrounding whitespace from the email before the lookup', async () => {
@@ -84,6 +111,15 @@ describe('POST /api/login', () => {
     bcryptCompareMock.mockResolvedValue(false);
     const res = await POST(makeRequest({ email: 'a@b.com', password: 'wrong' }));
     expect(res.status).toBe(401);
+    expect(res.cookies.get('token')).toBeUndefined();
+  });
+
+  it('Verkäufer mit dem Admin-Passwort bekommt keine Admin-Sitzung', async () => {
+    prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1001, email: 'a@example.com', password: 'hashed', isEmployee: false, isCashier: false });
+    bcryptCompareMock.mockResolvedValue(false);
+    const res = await POST(makeRequest({ email: 'a@example.com', password: 'test-admin-pass' }));
+    expect(res.status).toBe(401);
+    expect(res.cookies.get('token')).toBeUndefined();
   });
 
   it('logs in regular seller → 200 + role=seller + sellerId', async () => {
@@ -93,6 +129,11 @@ describe('POST /api/login', () => {
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json).toMatchObject({ success: true, role: 'seller', sellerId: 1234 });
+    expect(sessionOf(res)).toEqual({
+      claims: { sellerId: 1234, role: 'seller', isEmployee: false, isCashier: false },
+      lifetimeSeconds: 3 * 24 * 60 * 60,
+    });
+    expect(res.cookies.get('sellerId')?.value).toBe('1234');
   });
 
   it('logs in employee → 200 + role=employee', async () => {
@@ -102,6 +143,7 @@ describe('POST /api/login', () => {
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json.role).toBe('employee');
+    expect(sessionOf(res).claims).toEqual({ sellerId: 2000, role: 'employee', isEmployee: true, isCashier: false });
   });
 
   it('returns 429 after 30 attempts from same IP', async () => {
@@ -113,6 +155,104 @@ describe('POST /api/login', () => {
     }
     const res = await POST(makeRequest({ email: 'x@test.de', password: 'pw' }, uniqueIp));
     expect(res.status).toBe(429);
+  });
+
+  // console.error schreibt in Produktion eine ErrorLog-Zeile. Eine offene Route darf das für
+  // kaputte Eingaben nicht tun, sonst füllt jeder anonyme Aufruf die Tabelle.
+  describe('kaputter Body', () => {
+    function makeRawRequest(body: string, ip = '127.0.0.1') {
+      return new Request('http://localhost/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': ip },
+        body,
+      });
+    }
+
+    it.each([
+      ['kein JSON', '{'],
+      ['JSON null', 'null'],
+      ['email als Zahl', JSON.stringify({ email: 1, password: 'pw' })],
+      ['password als Zahl', JSON.stringify({ email: 'a@example.com', password: 1 })],
+    ])('%s → 400 ohne console.error', async (_name, body) => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1001, email: 'a@example.com', password: 'hashed', isEmployee: false, isCashier: false });
+      bcryptCompareMock.mockRejectedValue(new Error('data and hash must be strings'));
+
+      const res = await POST(makeRawRequest(body));
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe('Ungültige Anmeldedaten');
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('das Rate-Limit greift vor dem Parsen: 429 auch für einen kaputten Body', async () => {
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      const uniqueIp = `10.1.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
+      for (let i = 0; i < 30; i++) {
+        await POST(makeRequest({ email: `user${i}@example.com`, password: 'pw' }, uniqueIp));
+      }
+
+      const res = await POST(makeRawRequest('{', uniqueIp));
+
+      expect(res.status).toBe(429);
+    });
+  });
+
+  // Der Admin ist ein einziges statisches Passwort. Ein Limit nur je IP lässt es von vielen
+  // IPs aus raten; deshalb zusätzlich ein Schlüssel ohne IP und ein Alarm je Fehlversuch.
+  describe('Admin-Anmeldung', () => {
+    // Frische Modulinstanz: der Speicher des Rate-Limits beginnt leer, die Admin-Anmeldungen
+    // der Tests oben zählen nicht mit.
+    async function freshPost() {
+      vi.resetModules();
+      return (await import('@/app/api/login/route')).POST;
+    }
+
+    it('meldet einen Fehlversuch per console.error (Alarm über ErrorLog), Antwort 401', async () => {
+      const post = await freshPost();
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const res = await post(makeRequest({ email: 'testadmin', password: 'falsch' }, '10.9.0.1'));
+
+      expect(res.status).toBe(401);
+      expect(res.cookies.get('token')).toBeUndefined();
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).toHaveBeenCalledWith('POST /api/login admin error:', expect.any(Error), { ip: '10.9.0.1' });
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('sperrt nach 10 Admin-Versuchen von wechselnden IPs mit 429, auch mit richtigem Passwort', async () => {
+      const post = await freshPost();
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (let i = 0; i < 10; i++) {
+        expect((await post(makeRequest({ email: 'testadmin', password: `falsch${i}` }, `10.8.0.${i}`))).status).toBe(401);
+      }
+
+      const res = await post(makeRequest({ email: 'testadmin', password: 'test-admin-pass' }, '10.8.1.1'));
+
+      expect(res.status).toBe(429);
+      expect(res.cookies.get('token')).toBeUndefined();
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('das Admin-Limit sperrt keine Verkäufer-Anmeldung', async () => {
+      const post = await freshPost();
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (let i = 0; i < 10; i++) {
+        await post(makeRequest({ email: 'testadmin', password: 'falsch' }, `10.7.0.${i}`));
+      }
+      prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'seller@example.com', password: 'hashed', isEmployee: false, isCashier: false });
+      bcryptCompareMock.mockResolvedValue(true);
+
+      const res = await post(makeRequest({ email: 'seller@example.com', password: 'secret' }, '10.7.1.1'));
+
+      expect(res.status).toBe(200);
+      consoleErrorSpy.mockRestore();
+    });
   });
 
   it('returns 500 on prisma error', async () => {

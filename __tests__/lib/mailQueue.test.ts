@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import path from 'path';
 
 const prismaMock = vi.hoisted(() => ({
-  mailQueue: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  mailQueue: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
@@ -16,7 +15,6 @@ const zeile = {
   to: 'a@b.de',
   subject: 'Betreff',
   html: '<p>hallo</p>',
-  attachmentsJson: null as string | null,
   attempts: 0,
   status: 'PENDING',
 };
@@ -26,8 +24,8 @@ describe('deliverMail', () => {
 
   it('sendet und markiert die Zeile als SENT', async () => {
     prismaMock.mailQueue.findUnique.mockResolvedValue(zeile);
-    await deliverMail('m1');
-    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Betreff', '<p>hallo</p>', undefined);
+    await expect(deliverMail('m1')).resolves.toBe(true);
+    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Betreff', '<p>hallo</p>');
     expect(prismaMock.mailQueue.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'm1' }, data: expect.objectContaining({ status: 'SENT' }) })
     );
@@ -36,20 +34,67 @@ describe('deliverMail', () => {
   it('rührt eine bereits versendete Zeile nicht an', async () => {
     // Sonst ginge dieselbe Mail zweimal raus, wenn zwischenzeitlich ein Stapellauf lief.
     prismaMock.mailQueue.findUnique.mockResolvedValue({ ...zeile, status: 'SENT' });
-    await deliverMail('m1');
+    await expect(deliverMail('m1')).resolves.toBe(false);
     expect(sendMailMock).not.toHaveBeenCalled();
     expect(prismaMock.mailQueue.update).not.toHaveBeenCalled();
   });
 
-  it('wirft nicht, wenn SMTP scheitert – zählt den Versuch hoch', async () => {
+  it('wirft nicht, wenn SMTP scheitert – zählt den Versuch hoch und gibt die Zeile wieder frei', async () => {
     prismaMock.mailQueue.findUnique.mockResolvedValue(zeile);
     sendMailMock.mockRejectedValue(new Error('535 auth failed'));
-    await expect(deliverMail('m1')).resolves.toBeUndefined();
+    await expect(deliverMail('m1')).resolves.toBe(false);
     expect(prismaMock.mailQueue.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ attempts: 1, status: 'PENDING', lastError: '535 auth failed' }),
+        data: expect.objectContaining({ attempts: 1, status: 'PENDING', lastError: '535 auth failed', sentAt: null }),
       })
     );
+  });
+
+  // Vor dem Senden wird die Zeile über sentAt belegt. Nur wer sie belegt, sendet: so sendet
+  // weder ein paralleler Stapellauf noch ein späterer Lauf dieselbe Mail ein zweites Mal.
+  it('belegt die Zeile vor dem Senden und sendet nicht, wenn ein anderer Lauf sie schon hat', async () => {
+    prismaMock.mailQueue.findUnique.mockResolvedValue(zeile);
+    prismaMock.mailQueue.updateMany.mockResolvedValueOnce({ count: 0 });
+    await deliverMail('m1');
+    expect(prismaMock.mailQueue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm1', status: 'PENDING', OR: [{ sentAt: null }, { sentAt: { lt: expect.any(Date) } }] },
+      data: { sentAt: expect.any(Date) },
+    });
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  // Bricht die Invocation während SMTP ab (Zeitlimit der Funktion), gibt niemand die Belegung
+  // zurück. Ohne Ablauf bliebe die Mail für immer liegen, in keiner Liste sichtbar.
+  it('eine Belegung, die älter als eine Stunde ist, gilt als frei', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-10T12:00:00.000Z') });
+    try {
+      prismaMock.mailQueue.findUnique.mockResolvedValue(zeile);
+      sendMailMock.mockResolvedValue(undefined);
+      await deliverMail('m1');
+      expect(prismaMock.mailQueue.updateMany.mock.calls[0][0].where).toEqual({
+        id: 'm1',
+        status: 'PENDING',
+        OR: [{ sentAt: null }, { sentAt: { lt: new Date('2026-10-10T11:00:00.000Z') } }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Scheitert nach dem Versand das Schreiben von SENT, ist die Mail trotzdem raus. Die Belegung
+  // bleibt stehen: kein attempts+1 und keine Freigabe, sonst schickte der nächste Lauf sie
+  // sofort noch einmal. Erst nach Ablauf der Belegung gilt die Zeile wieder als frei.
+  it('Update-Fehler nach dem Versand gibt die Belegung nicht zurück', async () => {
+    prismaMock.mailQueue.findUnique.mockResolvedValue(zeile);
+    sendMailMock.mockResolvedValue(undefined);
+    prismaMock.mailQueue.update.mockRejectedValueOnce(new Error('connection reset'));
+
+    await expect(deliverMail('m1')).resolves.toBe(true);
+
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+    // Nur der eine Versuch, SENT zu schreiben – keine Rückgabe der Belegung (sentAt: null).
+    expect(prismaMock.mailQueue.update).toHaveBeenCalledTimes(1);
+    expect(prismaMock.mailQueue.update.mock.calls[0][0].data).toMatchObject({ status: 'SENT' });
   });
 
   it('markiert FAILED erst beim fünften Fehlversuch', async () => {
@@ -62,59 +107,17 @@ describe('deliverMail', () => {
   });
 });
 
-// ── Regression: Anhangspfade sind umgebungsabhängig ──────────────────────────
-// Die Registrierung speichert path.join(process.cwd(), '...') in der Zeile – auf Vercel
-// /var/task. Wird die Zeile anderswo zugestellt (anderer Cron-Lauf, Entwicklerrechner),
-// zeigt der Pfad ins Leere. Am 26.08.2026 scheiterten dadurch genau die vier
-// Registrierungsmails mit ENOENT, während die 32 anhanglosen durchgingen.
-describe('Anhänge werden beim Senden neu aufgelöst', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('ersetzt einen fremden absoluten Pfad durch einen unter dem aktuellen cwd', async () => {
-    prismaMock.mailQueue.findUnique.mockResolvedValue({
-      ...zeile,
-      attachmentsJson: JSON.stringify([
-        { filename: 'Info.jpeg', path: '/var/task/Info.jpeg' },
-      ]),
-    });
-
-    await deliverMail('m1');
-
-    const [, , , attachments] = sendMailMock.mock.calls[0];
-    expect(attachments).toEqual([
-      { filename: 'Info.jpeg', path: path.join(process.cwd(), 'Info.jpeg') },
-    ]);
-  });
-
-  it('lässt Anhänge ohne Pfad unverändert', async () => {
-    prismaMock.mailQueue.findUnique.mockResolvedValue({
-      ...zeile,
-      attachmentsJson: JSON.stringify([{ filename: 'x.txt', content: 'abc' }]),
-    });
-    await deliverMail('m1');
-    expect(sendMailMock.mock.calls[0][3]).toEqual([{ filename: 'x.txt', content: 'abc' }]);
-  });
-
-  it('kaputtes JSON führt nicht zum Absturz, sondern zu "keine Anhänge"', async () => {
-    prismaMock.mailQueue.findUnique.mockResolvedValue({ ...zeile, attachmentsJson: '{kaputt' });
-    await deliverMail('m1');
-    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Betreff', '<p>hallo</p>', undefined);
-  });
-});
-
 describe('drainMailQueue', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('holt PENDING und noch nicht ausgereizte FAILED, älteste zuerst', async () => {
+  // FAILED entsteht erst bei MAIL_QUEUE_MAX_ATTEMPTS: einen FAILED-Zweig mit „Versuche
+  // übrig" gibt es nicht. Eine belegte Zeile (sentAt gesetzt) wird erst nach Ablauf der
+  // Belegung erneut gegriffen.
+  it('holt nur freie PENDING-Zeilen, wenigste Versuche und älteste zuerst', async () => {
     prismaMock.mailQueue.findMany.mockResolvedValue([]);
     await drainMailQueue();
     expect(prismaMock.mailQueue.findMany).toHaveBeenCalledWith({
-      where: {
-        OR: [
-          { status: 'PENDING' },
-          { status: 'FAILED', attempts: { lt: 5 } },
-        ],
-      },
+      where: { status: 'PENDING', OR: [{ sentAt: null }, { sentAt: { lt: expect.any(Date) } }] },
       // Wenigste Versuche zuerst: sonst greift jeder Stapel dieselben gescheiterten ältesten.
       orderBy: [{ attempts: 'asc' }, { createdAt: 'asc' }],
       take: 20,

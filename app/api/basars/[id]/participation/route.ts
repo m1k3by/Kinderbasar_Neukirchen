@@ -5,13 +5,16 @@ import { requireBasarAccess } from '../../../../lib/basarAccess';
 import { isActivationOpen } from '../../../../lib/basarWindows';
 import { TERMS_VERSION, PRIVACY_VERSION } from '../../../../lib/legalDocs';
 import { deliverMail } from '../../../../lib/mailQueue';
+import { escapeHtml } from '../../../../lib/escapeHtml';
+import { getClientIp } from '../../../../lib/clientIp';
+import { isDeregistrationLocked, STATUS_LABELS } from '../../../../lib/basarStatus';
 
 // PUT /api/basars/:id/participation – seller/employee an- oder abmelden für genau
 // diesen Basar. Ersetzt PUT /api/sellers/seller-status, das ein globales
 // Seller.sellerStatusActive umschaltete und damit nicht zwischen Basaren
 // unterscheiden konnte.
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const ip = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
+  const ip = getClientIp(request);
 
   try {
     const authResult = await requireAuth();
@@ -58,13 +61,21 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       where: { basarId_sellerId: { basarId, sellerId } },
     });
 
+    if (!isActive && existing?.isActive && isDeregistrationLocked(basar.status)) {
+      console.log('[PARTICIPATION] Failed: deregistration locked', { basarId, sellerId, status: basar.status, ip });
+      return NextResponse.json(
+        { error: `Abmelden ist im Basar-Status „${STATUS_LABELS[basar.status]}" nicht mehr möglich.` },
+        { status: 409 }
+      );
+    }
+
     // Meldet sich jemand selbst an, muss er AGB und Datenschutzerklärung bestätigt haben.
     // Ein Admin, der stellvertretend aktiviert, kann diese Zustimmung nicht abgeben –
     // dort bleibt termsAcceptedAt leer, statt eine fremde Zustimmung zu fingieren.
     const isSelfActivation = isActive && !(existing?.isActive) && auth.sellerId === sellerId;
 
     if (isActive && !(existing?.isActive)) {
-      // Nur beim (Re-)Aktivieren prüfen – Abmelden ist immer erlaubt.
+      // Nur beim (Re-)Aktivieren prüfen – Abmelden sperrt allein der Status (oben).
       if (auth.role !== 'admin') {
         if (basar.isArchived || basar.status === 'CLOSED' || basar.status === 'DRAFT') {
           return NextResponse.json(
@@ -222,8 +233,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 
         const emailHtml = `
           <div style="font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial; color:#111827;">
-            <h1 style="color:#0f172a;">Teilnahme bestätigt: ${basar.title}</h1>
-            <p>Hallo ${seller.firstName}, deine Teilnahme am Basar <strong>${basar.title}</strong> ist jetzt aktiv.</p>
+            <h1 style="color:#0f172a;">Teilnahme bestätigt: ${escapeHtml(basar.title)}</h1>
+            <p>Hallo ${escapeHtml(seller.firstName)}, deine Teilnahme am Basar <strong>${escapeHtml(basar.title)}</strong> ist jetzt aktiv.</p>
             ${datesBox}
             <p style="margin-top:18px;">Mit freundlichen Grüßen,<br/><strong>Dein Basar-Team</strong></p>
           </div>
@@ -240,7 +251,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         // Siehe app/api/register/route.ts: after() stellt zu, ohne die Antwort aufzuhalten.
         after(() => deliverMail(queued.id));
       } catch (emailError) {
-        console.error('[PARTICIPATION] Failed to enqueue confirmation email:', { basarId, sellerId, error: emailError, ip });
+        console.error('PUT /api/basars/[id]/participation mail error:', emailError, { basarId, sellerId, ip });
         // Teilnahme-Aktivierung selbst darf durch einen Mail-Fehler nicht scheitern.
       }
     }
@@ -248,8 +259,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     console.log('[PARTICIPATION] Success:', { basarId, sellerId, newActive: basarSeller.isActive, ip });
 
     return NextResponse.json({ success: true, isActive: basarSeller.isActive });
-  } catch (error: any) {
-    console.error('[PARTICIPATION] Exception:', { error: error.message, stack: error.stack?.substring(0, 200), ip });
+  } catch (error) {
+    console.error('PUT /api/basars/[id]/participation error:', error, { ip });
     return NextResponse.json({ error: 'Fehler beim Aktualisieren der Teilnahme' }, { status: 500 });
   }
 }

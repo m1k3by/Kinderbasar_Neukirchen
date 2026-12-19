@@ -10,7 +10,7 @@ vi.mock('next/headers', () => ({
 
 const prismaMock = vi.hoisted(() => ({
   // requireCashier() liest isCashier aus der Datenbank, nicht aus dem Token (app/lib/apiAuth.ts).
-  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true }) },
+  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true, createdAt: new Date('2026-01-01T00:00:00Z') }) },
   $queryRaw: vi.fn(),
   sale: { findMany: vi.fn() },
   basar: { findUnique: vi.fn() },
@@ -231,6 +231,40 @@ describe('GET /api/basars/[id]/transactions', () => {
     expect(data.transactions[0].txId).toBe('tx-1');
     expect(data.transactions[0].items).toHaveLength(2);
     expect(data.transactions[0].total).toBe(5.5);
+  });
+
+  it('liefert zwei Vorgänge mit mehreren Positionen vollständig; ein Vorgang ohne geladene Position fällt weg', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    // tx-gone: zwischen Seitenabfrage und findMany gelöscht.
+    mockDb([
+      { key: 'tx-2', ids: ['s4', 's3'] },
+      { key: 'tx-gone', ids: ['s9'] },
+      { key: 'tx-1', ids: ['s1', 's2', 's5'] },
+    ]);
+    const other = { firstName: 'Ben', lastName: 'Kasse' };
+    // findMany liefert nach soldAt absteigend, über beide Vorgänge gemischt.
+    prismaMock.sale.findMany.mockResolvedValue([
+      { id: 's4', clientTxId: 'tx-2', cashierId: 7, salePrice: dec(4), soldAt: new Date('2026-08-16T11:02:00Z'), isCancelled: false, cashier: other, article: { title: 'D', sizeLabel: '98', qrCode: 'QR4', basarSeller: seller } },
+      { id: 's3', clientTxId: 'tx-2', cashierId: 7, salePrice: dec(1.5), soldAt: new Date('2026-08-16T11:00:00Z'), isCancelled: true, cashier: other, article: { title: 'C', sizeLabel: null, qrCode: 'QR3', basarSeller: seller } },
+      { id: 's5', clientTxId: 'tx-1', cashierId: 42, salePrice: dec(0.5), soldAt: new Date('2026-08-16T10:05:00Z'), isCancelled: false, cashier, article: { title: 'E', sizeLabel: null, qrCode: 'QR5', basarSeller: seller } },
+      { id: 's2', clientTxId: 'tx-1', cashierId: 42, salePrice: dec(2), soldAt: new Date('2026-08-16T10:01:00Z'), isCancelled: false, cashier, article: { title: 'B', sizeLabel: null, qrCode: 'QR2', basarSeller: seller } },
+      { id: 's1', clientTxId: 'tx-1', cashierId: 42, salePrice: dec(1), soldAt: new Date('2026-08-16T10:00:00Z'), isCancelled: false, cashier, article: { title: 'A', sizeLabel: '104', qrCode: 'QR1', basarSeller: seller } },
+    ]);
+    const item = (saleId: string, articleTitle: string, sizeLabel: string | null, qrCode: string, salePrice: number, isCancelled = false) =>
+      ({ saleId, articleTitle, sizeLabel, qrCode, salePrice, isCancelled, sellerId: 1234, sellerName: 'Max Mustermann' });
+
+    const data = await (await GET(makeRequest(), makeContext())).json();
+
+    expect(data.transactions).toEqual([
+      {
+        txId: 'tx-2', cashierId: 7, cashierName: 'Ben Kasse', soldAt: '2026-08-16T11:00:00.000Z', total: 4,
+        items: [item('s4', 'D', '98', 'QR4', 4), item('s3', 'C', null, 'QR3', 1.5, true)],
+      },
+      {
+        txId: 'tx-1', cashierId: 42, cashierName: 'Anna Kassiererin', soldAt: '2026-08-16T10:00:00.000Z', total: 3.5,
+        items: [item('s5', 'E', null, 'QR5', 0.5), item('s2', 'B', null, 'QR2', 2), item('s1', 'A', '104', 'QR1', 1)],
+      },
+    ]);
   });
 
   it('behandelt zwei Sales mit clientTxId:null als zwei getrennte Vorgänge, nicht als einen', async () => {

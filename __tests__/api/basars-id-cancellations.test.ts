@@ -96,7 +96,9 @@ describe('GET /api/basars/[id]/cancellations', () => {
 
     const args = prismaMock.sale.findMany.mock.calls[0][0];
     expect(args.where).toEqual({ basarId: 'basar-42', isCancelled: true });
-    expect(args.orderBy).toEqual([{ cancelledAt: 'desc' }, { soldAt: 'desc' }]);
+    // PostgreSQL sortiert NULL bei DESC zuerst: ohne nulls: 'last' stünde der Altbestand
+    // ohne cancelledAt oben statt hinten.
+    expect(args.orderBy).toEqual([{ cancelledAt: { sort: 'desc', nulls: 'last' } }, { soldAt: 'desc' }]);
   });
 
   // cancelledById null + cancelledAt gesetzt = Admin. Beides null = Altbestand von vor der

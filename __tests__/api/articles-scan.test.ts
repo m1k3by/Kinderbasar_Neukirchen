@@ -11,7 +11,7 @@ vi.mock('next/headers', () => ({
 // ─── Prisma mock ──────────────────────────────────────────────────────────────
 const prismaMock = vi.hoisted(() => ({
   // requireCashier() liest isCashier aus der Datenbank, nicht aus dem Token (app/lib/apiAuth.ts).
-  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true }) },
+  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true, createdAt: new Date('2026-01-01T00:00:00Z') }) },
   article: { findFirst: vi.fn() },
   // Testbasar-Prüfung (app/lib/basarAccess.ts), nur mit ?basarId= aufgerufen.
   basar: { findUnique: vi.fn() },
@@ -33,7 +33,8 @@ const fakeArticle = {
   id: 'art-1', title: 'T-Shirt blau', sizeLabel: '104', price: dec(5.0), status: 'AVAILABLE', qrCode: 'QR_1234_Muster',
   basarSeller: {
     sellerId: 1234,
-    seller: { firstName: 'Max', lastName: 'Muster', sellerId: 1234 },
+    isActive: true,
+    seller: { firstName: 'Max', lastName: 'Muster', sellerId: 1234, isOrga: false },
     basar: { id: 'basar-1', title: 'Kinderbasar', status: 'ACTIVE' },
   },
 };
@@ -66,6 +67,41 @@ describe('GET /api/articles/scan/[qrCode]', () => {
     prismaMock.article.findFirst.mockResolvedValue({ ...fakeArticle, status: 'SOLD' });
     const res = await GET(makeRequest(), makeContext());
     expect(res.status).toBe(409);
+  });
+
+  // POST /sales bucht den Artikel eines nicht angemeldeten Verkäufers nicht. Der Scan sagt es
+  // gleich, statt grün zu piepen und erst beim Kassieren abzulehnen.
+  it('409 mit Verkäufernummer, wenn der Verkäufer für den Basar nicht angemeldet ist', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(9999) });
+    prismaMock.article.findFirst.mockResolvedValue({ ...fakeArticle, basarSeller: { ...fakeArticle.basarSeller, isActive: false } });
+    const res = await GET(makeRequest(), makeContext());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Verkäufer 1234 ist für diesen Basar nicht angemeldet' });
+  });
+
+  it('Orga ohne eigene Anmeldung: Scan liefert den Artikel', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(9999) });
+    prismaMock.article.findFirst.mockResolvedValue({
+      ...fakeArticle,
+      basarSeller: { ...fakeArticle.basarSeller, isActive: false, seller: { ...fakeArticle.basarSeller.seller, isOrga: true } },
+    });
+    const res = await GET(makeRequest(), makeContext());
+    expect(res.status).toBe(200);
+    expect((await res.json()).id).toBe('art-1');
+  });
+
+  it('liest Anmeldung und Orga-Kennzeichen mit', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(9999) });
+    prismaMock.article.findFirst.mockResolvedValue(fakeArticle);
+    await GET(makeRequest(), makeContext());
+    expect(prismaMock.article.findFirst.mock.calls[0][0].include).toEqual({
+      basarSeller: {
+        include: {
+          seller: { select: { firstName: true, lastName: true, sellerId: true, isOrga: true } },
+          basar: { select: { id: true, title: true, status: true } },
+        },
+      },
+    });
   });
 
   it('returns article info for valid scan → 200', async () => {

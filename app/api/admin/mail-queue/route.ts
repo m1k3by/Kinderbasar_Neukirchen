@@ -1,19 +1,15 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../lib/prisma';
 import { requireAdmin } from '../../../lib/apiAuth';
-import { drainMailQueue, MAIL_QUEUE_MAX_ATTEMPTS } from '../../../lib/mailQueue';
+import { drainMailQueue } from '../../../lib/mailQueue';
 
-// POST /api/admin/mail-queue – drain a batch of queued mail (status PENDING, plus previously
-// FAILED rows that haven't exhausted their attempts) and actually send it via SMTP.
+// POST /api/admin/mail-queue – arbeitet einen Stapel freier PENDING-Zeilen ab und sendet sie
+// über SMTP (drainMailQueue). FAILED-Zeilen fasst der Lauf nicht an.
 //
-// Die Einreih-Stellen rufen den Versand seit 26.08.2026 selbst an (`after()` →
-// deliverMail, siehe app/lib/mailQueue.ts). Vorher gab es diesen Aufrufer *gar nicht*: kein
-// Cron, kein Knopf. 36 Mails lagen zwischen dem 06.08. und dem 26.08. unversendet in der
-// Tabelle, alle mit attempts=0 – SMTP hatte nie jemand kontaktiert.
-//
-// Dieser Stapellauf bleibt als Auffangnetz für Zeilen, deren Invocation vorher abbrach, und
-// als Weg, einen Rückstand von Hand abzuarbeiten. Ein Aufruf ist ein Wiederholungsdurchgang;
-// der Abstand zwischen den Aufrufen ist das Backoff.
+// Der Normalfall läuft nicht hierüber: die Einreih-Stellen stellen per `after()` selbst zu, und
+// der Cron (`GET /api/cron/mail-queue`) räumt Liegengebliebenes täglich ab. Diese Route ist der
+// Weg, einen Rückstand von Hand abzuarbeiten, ohne auf den nächsten Cron-Lauf zu warten. Ein
+// Aufruf ist ein Wiederholungsdurchgang; der Abstand zwischen den Aufrufen ist das Backoff.
 export async function POST() {
   try {
     const authResult = await requireAdmin();
@@ -26,9 +22,9 @@ export async function POST() {
   }
 }
 
-// GET /api/admin/mail-queue – list recent terminally-failed mail (status FAILED, i.e. it
-// exhausted MAIL_QUEUE_MAX_ATTEMPTS retries) so failures are visible to admins instead of being
-// swallowed as they were when mail was sent synchronously and errors were only console.error'd.
+// GET /api/admin/mail-queue – listet die letzten endgültig gescheiterten Mails (status FAILED,
+// also MAIL_QUEUE_MAX_ATTEMPTS Versuche verbraucht). Sonst sähe ein Admin nicht, dass eine
+// Mail nie ankam.
 export async function GET(request: Request) {
   try {
     const authResult = await requireAdmin();

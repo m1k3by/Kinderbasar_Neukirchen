@@ -9,8 +9,8 @@ import { jsPDF } from 'jspdf';
  * kein vorgestanzter Bogen im Spiel, die Millimeter-Disziplin dient trotzdem der
  * Reproduzierbarkeit über Geräte hinweg.
  *
- * Reiner Generator: keine Prisma-Importe, keine Decimal-Typen. Die aufrufende Route
- * konvertiert Decimal → number, bevor die Daten hierher kommen.
+ * Keine Prisma-Importe. Der Generator rechnet nur mit number; Decimal-Spalten wandelt
+ * buildSettlementPdfData, bevor gezeichnet wird.
  */
 
 export interface SettlementPdfArticle {
@@ -212,7 +212,7 @@ export function drawSettlementPage(doc: jsPDF, data: SettlementPdfData): void {
 
   doc.setFontSize(9);
   doc.setTextColor(140);
-  doc.text(`Erstellt: ${new Date(data.generatedAt).toLocaleDateString('de-DE')}`, mL, 53);
+  doc.text(`Erstellt: ${new Date(data.generatedAt).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}`, mL, 53);
   doc.setTextColor(0);
 
   doc.setDrawColor(210);
@@ -320,7 +320,7 @@ export function drawSettlementPage(doc: jsPDF, data: SettlementPdfData): void {
       doc.text(shortTitle(a.title), mL + 12, ry);
       doc.text(a.sizeLabel?.trim() || '–', mL + 108, ry);
       const t = a.soldAt
-        ? new Date(a.soldAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+        ? new Date(a.soldAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })
         : '–';
       doc.text(t, mL + 138, ry);
       doc.text(fmtPrice(a.price), mR - 2, ry, { align: 'right' });
@@ -333,6 +333,55 @@ export function drawSettlementPage(doc: jsPDF, data: SettlementPdfData): void {
   // 214 Abrechnungen. Anzahl und Summe stehen weiter in der Übersicht oben, damit
   // „angeboten = verkauft + Archiv" auf dem Blatt aufgeht. Welche Artikel es sind, zeigt die
   // Basarseite des Verkäufers (Liste „Meine Artikel" mit Status, auch nach Basar-Ende).
+}
+
+/** Decimal-Spalte, wie Prisma sie liefert (Prisma.Decimal), oder schon eine Zahl. */
+type DecimalColumn = number | { toNumber(): number };
+
+/**
+ * Daten einer Abrechnung aus den gespeicherten Zeilen. Einzel- und Sammelabrechnung bauen sie
+ * beide hier, damit beide Blätter denselben Provisionssatz drucken: den persönlichen, falls
+ * gesetzt, mit dem auch POST /settlements rechnet.
+ */
+export function buildSettlementPdfData(
+  basar: { title: string; commissionPercent: DecimalColumn },
+  basarSeller: {
+    commissionOverride: DecimalColumn | null;
+    seller: { firstName: string; lastName: string; sellerId: number };
+    articles: {
+      title: string;
+      sizeLabel: string | null;
+      price: DecimalColumn;
+      status: SettlementPdfArticle['status'];
+      soldAt: Date | null;
+    }[];
+  },
+  settlement: {
+    generatedAt: Date;
+    grossRevenue: DecimalColumn;
+    commissionAmount: DecimalColumn;
+    entryFeeAmount: DecimalColumn;
+    netPayout: DecimalColumn;
+  },
+): SettlementPdfData {
+  return {
+    basarTitle: basar.title,
+    commissionPercent: Number(basarSeller.commissionOverride ?? basar.commissionPercent),
+    sellerNr: basarSeller.seller.sellerId,
+    sellerName: `${basarSeller.seller.firstName} ${basarSeller.seller.lastName}`,
+    generatedAt: settlement.generatedAt.toISOString(),
+    grossRevenue: Number(settlement.grossRevenue),
+    commissionAmount: Number(settlement.commissionAmount),
+    entryFeeAmount: Number(settlement.entryFeeAmount),
+    netPayout: Number(settlement.netPayout),
+    articles: basarSeller.articles.map(a => ({
+      title: a.title,
+      sizeLabel: a.sizeLabel,
+      price: Number(a.price),
+      status: a.status,
+      soldAt: a.soldAt ? a.soldAt.toISOString() : null,
+    })),
+  };
 }
 
 export function buildSettlementPdf(data: SettlementPdfData): jsPDF {
@@ -356,8 +405,8 @@ export function pdfResponse(bytes: ArrayBuffer, filename: string): Response {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${filename}"`,
-      // Die Abrechnung kann neu generiert werden; ein zwischengespeichertes PDF könnte
-      // veraltete Beträge zeigen.
+      // Artikel und Abrechnungen ändern sich jederzeit. Ein zwischengespeichertes PDF zeigte
+      // veraltete Beträge oder Etiketten ohne Gegenstück in der Datenbank.
       'Cache-Control': 'no-store',
     },
   });

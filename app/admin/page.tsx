@@ -5,20 +5,13 @@ import Header from '../components/Header';
 import { dateForWeekday, pickDefaultBasarId } from '../lib/basarWindows';
 import { getNavLinks } from '../lib/navLinks';
 
-interface Seller {
-  sellerId: number;
-  firstName: string;
-  lastName: string;
-  email: string;
-  isEmployee: boolean;
-}
-
 interface Task {
   id: string;
   title: string;
   day: string;
   capacity: number;
-  signups?: {
+  /** Pflichtfeld: GET /api/tasks liefert dem Admin alle Anmeldungen des Basars mit Namen. */
+  signups: {
     seller: {
       firstName: string;
       lastName: string;
@@ -31,7 +24,8 @@ interface Cake {
   id: string;
   cakeName: string;
   sellerId: number;
-  seller?: {
+  /** Pflichtfeld: GET /api/cakes wählt die Person für Admins immer mit aus. */
+  seller: {
     firstName: string;
     lastName: string;
     email: string;
@@ -54,26 +48,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const dayOrder = ['Freitag', 'Samstag', 'Sonntag'];
 
-// /api/sellers is cursor-paginated (admin-only, up to 500 rows per page) so a single fetch no
-// longer returns the whole table. Loop pages to reassemble the full list for this dashboard's
-// seller-ID-exhaustion warning and cake-owner lookup.
-async function fetchAllSellers(): Promise<Seller[]> {
-  const all: Seller[] = [];
-  let cursor: number | null = null;
-  do {
-    const qs = new URLSearchParams({ limit: '500' });
-    if (cursor !== null) qs.set('cursor', String(cursor));
-    const res = await fetch(`/api/sellers?${qs.toString()}`);
-    if (!res.ok) throw new Error('Failed to fetch sellers');
-    const data = await res.json();
-    all.push(...(data.sellers ?? []));
-    cursor = data.nextCursor;
-  } while (cursor !== null);
-  return all;
-}
-
 export default function AdminPage() {
-  const [sellers, setSellers] = useState<Seller[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [cakes, setCakes] = useState<Cake[]>([]);
   const [basars, setBasars] = useState<Basar[]>([]);
@@ -81,20 +56,16 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Zwei Schritte, weil Helferliste und Kuchen basarabhaengig sind: erst Verkaeufer und
-  // Basare laden und einen Basar waehlen, dann dessen Anmeldungen.
+  // Zwei Schritte, weil Helferliste und Kuchen basarabhaengig sind: erst die Basare laden und
+  // einen Basar waehlen, dann dessen Anmeldungen.
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [sellersData, basarsRes] = await Promise.all([
-          fetchAllSellers(),
-          fetch('/api/basars'),
-        ]);
+        const basarsRes = await fetch('/api/basars');
 
         if (!basarsRes.ok) throw new Error('Failed to fetch data');
 
         const basarsData = await basarsRes.json();
-        setSellers(sellersData);
         const relevant: Basar[] = (basarsData.basars ?? []).filter((b: Basar) => !b.isArchived && b.status !== 'DRAFT');
         setBasars(relevant);
         const defaultId = pickDefaultBasarId(relevant);
@@ -147,24 +118,21 @@ export default function AdminPage() {
     }
   });
 
-  // Create a map of sellers by email for quick lookup
-  const sellersByEmail: { [key: string]: Seller } = {};
-  sellers.forEach((seller) => {
-    sellersByEmail[seller.email] = seller;
-  });
-
+  // Header auch beim Laden und im Fehlerfall: als installierte App gibt es sonst keine Navigation.
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
-        <div className="text-xl">Lädt...</div>
+      <div className="min-h-screen bg-gray-100">
+        <Header links={getNavLinks({ role: 'admin' }, 'basarliste')} />
+        <div className="text-center py-20 text-xl">Lädt...</div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
-        <div className="text-xl text-red-600">{error}</div>
+      <div className="min-h-screen bg-gray-100">
+        <Header links={getNavLinks({ role: 'admin' }, 'basarliste')} />
+        <div className="text-center py-20 text-xl text-red-600">{error}</div>
       </div>
     );
   }
@@ -175,14 +143,6 @@ export default function AdminPage() {
 
       {/* Main Content */}
       <div className="max-w-6xl mx-auto p-8">
-        {/* Warning for seller IDs */}
-        {sellers.filter(s =>s.sellerId >= 1000 && s.sellerId <= 9999).length >= 9000 && (
-          <div className="mb-6 bg-red-100 border-2 border-red-600 text-red-900 px-6 py-4 rounded-lg">
-            <p className="text-xl font-bold">⚠️ WARNUNG: Alle Verkäufer-IDs sind vergeben!</p>
-            <p className="mt-2">Der Bereich 1000-9999 ist vollständig belegt. Keine weiteren Registrierungen möglich.</p>
-          </div>
-        )}
-
         {/* Basare Card */}
         <div className="mb-8 bg-yellow-50 border border-yellow-200 rounded-lg shadow-sm p-6 flex flex-col md:flex-row items-center justify-between gap-4">
           <div>
@@ -288,7 +248,7 @@ export default function AdminPage() {
                 <div className="grid md:grid-cols-2 gap-6">
                   {dayTasks.length > 0 ? (
                     dayTasks.map((task) => {
-                      const signups = task.signups || [];
+                      const { signups } = task;
                       return (
                         <div key={task.id} data-task-title={task.title} className="bg-white/90 backdrop-blur-sm rounded-lg shadow-lg p-5">
                           <div className="flex items-center justify-between">
@@ -326,17 +286,12 @@ export default function AdminPage() {
         <div className="bg-white/90 backdrop-blur-sm rounded-lg shadow-lg p-6">
           <ul className="list-disc ml-6 text-lg text-gray-900">
             {cakes.length > 0 ? (
-              cakes.map((cake) => {
-                const seller = cake.seller || sellersByEmail[cake.sellerId];
-                return (
-                  <li key={cake.id} className="mb-1">
-                    <span className="font-medium">{cake.cakeName}</span> –{' '}
-                    {seller
-                      ? `${seller.firstName} ${seller.lastName}`
-                      : 'Unbekannt'}
-                  </li>
-                );
-              })
+              cakes.map((cake) => (
+                <li key={cake.id} className="mb-1">
+                  <span className="font-medium">{cake.cakeName}</span> –{' '}
+                  {cake.seller.firstName} {cake.seller.lastName}
+                </li>
+              ))
             ) : (
               <li className="text-gray-500">Noch keine Einträge</li>
             )}

@@ -3,6 +3,7 @@
 import { useState, use } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { findPasswordProblem, MIN_PASSWORD_LENGTH } from '../../lib/password';
 
 export default function PasswordResetConfirmPage({
   params,
@@ -22,9 +23,9 @@ export default function PasswordResetConfirmPage({
     e.preventDefault();
     setError('');
 
-    // Validierung
-    if (newPassword.length < 6) {
-      setError('Passwort muss mindestens 6 Zeichen lang sein');
+    const passwordProblem = findPasswordProblem(newPassword);
+    if (passwordProblem) {
+      setError(passwordProblem);
       return;
     }
 
@@ -89,9 +90,9 @@ export default function PasswordResetConfirmPage({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
-                minLength={6}
+                minLength={MIN_PASSWORD_LENGTH}
                 className="w-full px-4 py-3 pr-12 border border-gray-300 rounded-lg focus:ring-2 focus:ring-yellow-500 focus:border-transparent"
-                placeholder="Mindestens 6 Zeichen"
+                placeholder={`Mindestens ${MIN_PASSWORD_LENGTH} Zeichen`}
               />
               <button
                 type="button"
@@ -124,7 +125,7 @@ export default function PasswordResetConfirmPage({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
-                minLength={6}
+                minLength={MIN_PASSWORD_LENGTH}
                 className="w-full px-4 py-3 pr-12 border border-gray-300 rounded-lg focus:ring-2 focus:ring-yellow-500 focus:border-transparent"
                 placeholder="Passwort wiederholen"
               />

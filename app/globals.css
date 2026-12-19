@@ -53,10 +53,12 @@ body {
     font-size: 16px;
   }
   
-  input, textarea, select, button {
+  /* Keine Textfarbe hier: schwarze Schrift in Feldern setzt die Regel unten für alle Breiten,
+     und Knöpfe behalten ihre eigene Farbe (weiße Schrift auf farbigem Grund). Checkbox und
+     Radio bekommen keine Mindesthöhe. */
+  input:not([type="checkbox"]):not([type="radio"]), textarea, select, button {
     font-size: 16px !important;
     min-height: 44px;
-    color: #000000 !important; /* Force black text */
   }
   
   /* Override browser autofill styles */

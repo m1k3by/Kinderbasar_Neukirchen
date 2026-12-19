@@ -5,7 +5,8 @@ import { requireBasarAccess } from '../../../lib/basarAccess';
 
 // DELETE /api/sales/:id – Storno. Kassierer nur innerhalb von 10 Minuten; Admins sind von der
 // Frist ausgenommen, dürfen also auch später noch korrigieren. Für beide gesperrt, sobald für
-// den betroffenen Verkäufer bereits eine Abrechnung (Settlement) existiert.
+// den betroffenen Verkäufer bereits eine Abrechnung (Settlement) existiert; Wiederöffnen des
+// Basars (PATCH /api/basars/[id]/status, CLOSED → ACTIVE) löscht die Abrechnungen.
 export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -41,7 +42,7 @@ export async function DELETE(
       return NextResponse.json(
         {
           error:
-            'Für diesen Verkäufer wurde bereits eine Abrechnung erzeugt. Bitte zuerst die Abrechnung neu erzeugen, dann erneut stornieren.',
+            'Für diesen Verkäufer wurde bereits eine Abrechnung erzeugt. Für ein Storno muss der Admin den Basar wieder öffnen (Status zurück auf „Aktiv", das löscht die Abrechnungen), dann stornieren, den Basar schließen und die Abrechnungen neu erzeugen.',
         },
         { status: 409 }
       );

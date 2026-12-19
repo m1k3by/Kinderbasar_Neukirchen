@@ -34,15 +34,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
           id: true, title: true, sizeLabel: true, gender: true, price: true, qrCode: true, status: true, soldAt: true, createdAt: true,
           basarSeller: { select: { seller: { select: { firstName: true, lastName: true, sellerId: true } } } },
         },
-        orderBy: { createdAt: 'asc' },
+        // id as tie-breaker: the archive import creates many rows with the same createdAt.
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: limit + 1,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
 
+      // The cursor is the last row of this page: skip: 1 skips exactly that row next time.
       let nextCursor: string | null = null;
       if (rows.length > limit) {
-        const next = rows.pop();
-        nextCursor = next!.id;
+        rows.pop();
+        nextCursor = rows[rows.length - 1].id;
       }
 
       return NextResponse.json({ articles: rows, nextCursor });

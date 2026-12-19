@@ -7,7 +7,7 @@ import { NEXT_STATUS as TRANSITIONS, PREVIOUS_STATUS as PREVIOUS } from '../../.
 
 const VALID_STATUSES: BasarStatus[] = ['DRAFT', 'OPEN', 'ACTIVE', 'CLOSED'];
 
-// PATCH /api/basars/:id/status – advance to next status (admin only)
+// PATCH /api/basars/:id/status – one step forward or back to the status in the body (admin only)
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const authResult = await requireAdmin();
@@ -17,30 +17,31 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const basar = await prisma.basar.findUnique({ where: { id } });
     if (!basar) return NextResponse.json({ error: 'Basar nicht gefunden' }, { status: 404 });
 
-    // Allow explicit target status in body, otherwise advance
+    // Das Ziel ist Pflicht: ohne Ziel würde eine doppelt gesendete Anfrage zwei Stufen schalten.
     const body = await request.json().catch(() => ({}));
-    const targetStatus: BasarStatus | undefined = body.status;
-
-    let newStatus: BasarStatus | null;
-    if (targetStatus) {
-      if (!VALID_STATUSES.includes(targetStatus)) {
-        return NextResponse.json({ error: 'Ungültiger Statusübergang' }, { status: 400 });
-      }
-      const nextAllowed = TRANSITIONS[basar.status];
-      const prevAllowed = PREVIOUS[basar.status];
-      if (targetStatus !== nextAllowed && targetStatus !== prevAllowed) {
-        return NextResponse.json({ error: 'Ungültiger Statusübergang' }, { status: 400 });
-      }
-      newStatus = targetStatus;
-    } else {
-      newStatus = TRANSITIONS[basar.status];
-    }
-
+    const newStatus: BasarStatus | undefined = body.status;
     if (!newStatus) {
-      return NextResponse.json({ error: 'Kein weiterer Status möglich (Basar ist bereits geschlossen)' }, { status: 400 });
+      return NextResponse.json({ error: 'Zielstatus fehlt' }, { status: 400 });
+    }
+    if (!VALID_STATUSES.includes(newStatus)) {
+      return NextResponse.json({ error: 'Ungültiger Statusübergang' }, { status: 400 });
+    }
+    if (newStatus !== TRANSITIONS[basar.status] && newStatus !== PREVIOUS[basar.status]) {
+      return NextResponse.json({ error: 'Ungültiger Statusübergang' }, { status: 400 });
     }
 
-    const updated = await prisma.basar.update({ where: { id }, data: { status: newStatus } });
+    // Wiederöffnen löscht die Abrechnungen: jede bestehende sperrt das Storno ihres Verkäufers
+    // (DELETE /api/sales/[id]), und nach weiteren Verkäufen stimmen ihre Zahlen nicht mehr.
+    // Nach dem erneuten Schließen erzeugt POST /settlements sie neu.
+    let updated;
+    if (basar.status === 'CLOSED' && newStatus === 'ACTIVE') {
+      [, updated] = await prisma.$transaction([
+        prisma.settlement.deleteMany({ where: { basarId: id } }),
+        prisma.basar.update({ where: { id }, data: { status: newStatus } }),
+      ]);
+    } else {
+      updated = await prisma.basar.update({ where: { id }, data: { status: newStatus } });
+    }
     return NextResponse.json({ status: updated.status, message: `Status geändert zu: ${updated.status}` });
   } catch (error) {
     console.error('PATCH /api/basars/[id]/status error:', error);

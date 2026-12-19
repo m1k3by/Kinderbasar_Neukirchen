@@ -161,43 +161,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       orderBy: { soldAt: 'desc' },
     });
 
-    type TxGroup = {
-      key: string;
-      txId: string | null;
-      cashierId: number | null;
-      cashierName: string;
-      soldAtMin: number;
-      items: {
-        saleId: string;
-        articleTitle: string;
-        sizeLabel: string | null;
-        qrCode: string;
-        salePrice: number;
-        isCancelled: boolean;
-        sellerId: number;
-        sellerName: string;
-      }[];
-    };
+    const round2 = (x: number) => Math.round(x * 100) / 100;
+    const totals = summaryRows[0];
+    const summary = { bons: totals?.bons ?? 0, articles: totals?.articles ?? 0, total: round2(totals?.total ?? 0) };
 
-    const groups = new Map<string, TxGroup>();
-    for (const s of sales) {
-      // clientTxId=null wird NICHT zusammengefasst (Altbestand/Einzelverkauf) – jede solche
-      // Zeile bekommt einen eigenen, auf saleId basierenden Gruppenschlüssel.
-      const key = s.clientTxId ?? `__single__${s.id}`;
-      let group = groups.get(key);
-      if (!group) {
-        group = {
-          key,
-          txId: s.clientTxId,
-          cashierId: s.cashierId,
-          cashierName: s.cashier ? `${s.cashier.firstName} ${s.cashier.lastName}` : 'Ohne Zuordnung',
-          soldAtMin: s.soldAt.getTime(),
-          items: [],
-        };
-        groups.set(key, group);
-      }
-      group.soldAtMin = Math.min(group.soldAtMin, s.soldAt.getTime());
-      group.items.push({
+    // Gruppiert hat die Datenbank (ids je Vorgang); Reihenfolge der Vorgänge aus ORDER BY t,
+    // key, der Positionen aus findMany (neueste zuerst).
+    const transactions = pageGroups.flatMap(({ ids }) => {
+      const idsOfTx = new Set(ids);
+      const salesOfTx = sales.filter((s) => idsOfTx.has(s.id));
+      // Zwischen Seitenabfrage und findMany gelöscht: der Vorgang fällt von der Seite.
+      if (salesOfTx.length === 0) return [];
+      const newest = salesOfTx[0];
+      const items = salesOfTx.map((s) => ({
         saleId: s.id,
         articleTitle: s.article.title,
         sizeLabel: s.article.sizeLabel,
@@ -206,24 +182,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         isCancelled: s.isCancelled,
         sellerId: s.article.basarSeller.sellerId,
         sellerName: `${s.article.basarSeller.seller.firstName} ${s.article.basarSeller.seller.lastName}`,
-      });
-    }
-
-    // Reihenfolge der Seite kommt aus der Datenbank (ORDER BY t, key).
-    const page = pageGroups.map((p) => groups.get(p.key)).filter((g): g is TxGroup => g !== undefined);
-
-    const round2 = (x: number) => Math.round(x * 100) / 100;
-    const totals = summaryRows[0];
-    const summary = { bons: totals?.bons ?? 0, articles: totals?.articles ?? 0, total: round2(totals?.total ?? 0) };
-
-    const transactions = page.map((g) => ({
-      txId: g.txId,
-      cashierId: g.cashierId,
-      cashierName: g.cashierName,
-      soldAt: new Date(g.soldAtMin).toISOString(),
-      total: round2(g.items.filter((i) => !i.isCancelled).reduce((sum, i) => sum + i.salePrice, 0)),
-      items: g.items,
-    }));
+      }));
+      return [{
+        txId: newest.clientTxId,
+        cashierId: newest.cashierId,
+        cashierName: newest.cashier ? `${newest.cashier.firstName} ${newest.cashier.lastName}` : 'Ohne Zuordnung',
+        soldAt: new Date(Math.min(...salesOfTx.map((s) => s.soldAt.getTime()))).toISOString(),
+        total: round2(items.filter((i) => !i.isCancelled).reduce((sum, i) => sum + i.salePrice, 0)),
+        items,
+      }];
+    });
 
     return NextResponse.json({ transactions, nextCursor, summary });
   } catch (error) {

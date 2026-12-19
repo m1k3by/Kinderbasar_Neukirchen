@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { fmt } from '../../../../lib/money';
 
 /**
  * „Letzter Bon“ und „Meine Verkäufe“ an der Kasse – strikt nur Ansicht.
@@ -41,10 +42,6 @@ type Load =
   | { status: 'loading' }
   | { status: 'error' }
   | { status: 'ok'; transactions: Tx[]; nextCursor: string | null; summary: Summary };
-
-function fmt(n: number) {
-  return `${n.toFixed(2).replace('.', ',')} €`;
-}
 
 function time(iso: string) {
   return new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });

@@ -6,8 +6,9 @@ import { useRouter } from 'next/navigation';
 import Header from '../../components/Header';
 import TagPicker, { allTags } from '../../components/TagPicker';
 import { getNavLinks } from '../../lib/navLinks';
+import { fmt } from '../../lib/money';
 import { parseSizes, sizeGroups } from '../../lib/sizes';
-import { MAX_ARTICLE_PRICE, PRICE_TOO_HIGH_MESSAGE } from '../../lib/articlePrice';
+import { MAX_ARTICLE_PRICE, findPriceProblem } from '../../lib/articlePrice';
 import { formatArticleLimit, maxArticlesFor } from '../../lib/articleLimits';
 
 /**
@@ -47,7 +48,6 @@ interface OpenBasar {
 
 type StatusFilter = 'all' | 'available' | 'inBasar';
 const EMPTY_FORM = { title: '', sizeLabel: '', gender: '', price: '', tags: [] as string[] };
-const fmt = (n: number) => n.toFixed(2).replace('.', ',');
 const EDIT_HINT =
   'Beschreibung, Größe und Geschlecht lassen sich jederzeit anpassen – der QR-Code bleibt dabei gleich.\nDer Preis lässt sich nicht ändern: dafür den Artikel löschen und neu anlegen.';
 
@@ -72,6 +72,8 @@ export default function SellerArticlesPage() {
   const [openBasars, setOpenBasars] = useState<OpenBasar[]>([]);
   const [targetBasarId, setTargetBasarId] = useState('');
   const [loading, setLoading] = useState(true);
+  // Fehlgeschlagene Abfrage zeigt einen Fehler, nicht "Noch keine Artikel".
+  const [loadFailed, setLoadFailed] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
 
   const [form, setForm] = useState(EMPTY_FORM);
@@ -91,7 +93,9 @@ export default function SellerArticlesPage() {
   useEffect(() => {
     if (!document.cookie.split(';').some(c => c.trim().startsWith('sellerId='))) { router.push('/login'); return; }
     (async () => {
-      const [meRes, basarsRes] = await Promise.all([fetch('/api/me'), fetch('/api/basars')]);
+      // Ohne Netz wirft Promise.all; ohne diesen Zweig würde ready nie gesetzt, und das Skelett bliebe stehen.
+      const [meRes, basarsRes] = await Promise.all([fetch('/api/me'), fetch('/api/basars')]).catch(() => [null, null]);
+      if (!meRes || !basarsRes) { setLoadFailed(true); setLoading(false); return; }
       if (meRes.ok) {
         const me = await meRes.json();
         if (me.role !== 'admin') {
@@ -122,6 +126,7 @@ export default function SellerArticlesPage() {
 
   async function loadItems() {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const [res, basarRes] = await Promise.all([
         fetch(`/api/seller-articles${targetBasarId ? `?basarId=${targetBasarId}` : ''}`),
@@ -135,12 +140,14 @@ export default function SellerArticlesPage() {
         setItems(all.filter(a => (a.soldIn ?? []).length === 0));
         setSoldItems(all.filter(a => (a.soldIn ?? []).length > 0));
       }
-      else showMsg('Artikel konnten nicht geladen werden', false);
+      else setLoadFailed(true);
       if (basarRes?.ok) {
         const data = await basarRes.json();
         setBasarCount(data.articles?.length ?? 0);
         setBasarOverride(data.basarSeller?.maxArticlesOverride ?? null);
       }
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -195,12 +202,10 @@ export default function SellerArticlesPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const priceVal = parseFloat(form.price);
-    if (isNaN(priceVal) || Math.round(priceVal * 100) % 50 !== 0 || priceVal < 0.5) {
-      showMsg('Der Preis muss ein Vielfaches von 0,50 € sein (z.B. 0,50 – 1,00 – 1,50 …)', false);
-      return;
-    }
-    if (priceVal > MAX_ARTICLE_PRICE) { showMsg(PRICE_TOO_HIGH_MESSAGE, false); return; }
+    // Beim Bearbeiten ist der Preis gesperrt; ein alter Preis außerhalb des Rasters bleibt gültig.
+    const priceProblem = editingId ? null : findPriceProblem(form.price);
+    if (priceProblem) { showMsg(priceProblem, false); return; }
+    const priceVal = Number(form.price);
     const intoBasar = !editingId && !!targetBasar && directToBasar;
     const size = isClothing ? form.sizeLabel.trim() : '';
     // Größen prüft nur der Basar (seine Liste); im eigenen Bestand ist jede Größe erlaubt,
@@ -303,7 +308,7 @@ export default function SellerArticlesPage() {
   const soldTotal = soldItems.length;
   const inBasarTotal = items.filter(a => a.alreadyInBasar).length;
   // Ohne Artikel ist das Formular der einzige sinnvolle Inhalt – dann immer offen.
-  const formOpen = showForm || !!editingId || (!loading && items.length === 0);
+  const formOpen = showForm || !!editingId || (!loading && !loadFailed && items.length === 0);
   const statusTabs: { key: StatusFilter; label: string; count: number }[] = [
     { key: 'all', label: 'Alle', count: items.length },
     { key: 'available', label: 'Nicht im Basar', count: items.filter(a => !a.alreadyInBasar).length },
@@ -314,8 +319,7 @@ export default function SellerArticlesPage() {
   const labelCls = 'block text-xs font-semibold text-gray-500 mb-1.5';
   const chip = (active: boolean) =>
     `px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
-      // `!`: app/globals.css erzwingt auf Handys schwarze Schrift für jeden <button> (!important).
-      active ? 'bg-gray-900 text-white!' : 'bg-white text-gray-600 ring-1 ring-gray-900/5 hover:bg-gray-100'
+      active ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 ring-1 ring-gray-900/5 hover:bg-gray-100'
     }`;
 
   return (
@@ -607,7 +611,7 @@ export default function SellerArticlesPage() {
                 key={t.key} type="button" aria-pressed={statusFilter === t.key}
                 onClick={() => setStatusFilter(t.key)}
                 className={`flex flex-col sm:flex-row items-center justify-center gap-x-1.5 rounded-xl px-2 py-2 text-sm font-semibold leading-tight text-center transition ${
-                  statusFilter === t.key ? 'bg-gray-900 text-white! shadow' : 'text-gray-600 hover:bg-gray-100'
+                  statusFilter === t.key ? 'bg-gray-900 text-white shadow' : 'text-gray-600 hover:bg-gray-100'
                 }`}
               >
                 {t.label}
@@ -649,7 +653,7 @@ export default function SellerArticlesPage() {
             </span>
             <div className="flex items-center gap-4">
               {targetBasar && selectableVisible.length > 0 && (
-                <button type="button" onClick={() => setSelected(new Set(selectableVisible.map(a => a.id)))} className="font-semibold text-amber-700! hover:text-amber-900! whitespace-nowrap">
+                <button type="button" onClick={() => setSelected(new Set(selectableVisible.map(a => a.id)))} className="font-semibold text-amber-700 hover:text-amber-900 whitespace-nowrap">
                   Alle {selectableVisible.length} auswählen
                 </button>
               )}
@@ -657,7 +661,7 @@ export default function SellerArticlesPage() {
                 <button
                   type="button"
                   onClick={() => { setQ(''); setTagFilter(new Set()); setUntaggedOnly(false); setGenderFilter(''); setStatusFilter('all'); }}
-                  className="font-semibold text-gray-500! hover:text-gray-900! whitespace-nowrap"
+                  className="font-semibold text-gray-500 hover:text-gray-900 whitespace-nowrap"
                 >
                   Zurücksetzen
                 </button>
@@ -670,6 +674,10 @@ export default function SellerArticlesPage() {
         {loading ? (
           <div className="grid sm:grid-cols-2 gap-3">
             {[0, 1, 2, 3].map(i => <div key={i} className="h-28 rounded-2xl bg-white/70 ring-1 ring-gray-900/5 animate-pulse" />)}
+          </div>
+        ) : loadFailed ? (
+          <div className="rounded-2xl bg-red-50 ring-1 ring-red-200 px-4 py-3 text-sm text-red-800">
+            Artikel konnten nicht geladen werden – bitte Seite neu laden.
           </div>
         ) : filtered.length === 0 ? (
           <div className="rounded-3xl bg-white ring-1 ring-gray-900/5 py-14 text-center">
@@ -707,7 +715,7 @@ export default function SellerArticlesPage() {
                         {a.gender && <span className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${GENDER_STYLE[a.gender] ?? 'bg-gray-100 text-gray-600'}`}>{a.gender}</span>}
                       </div>
                     </div>
-                    <span className="text-lg font-extrabold tabular-nums text-gray-900 whitespace-nowrap">{fmt(a.price)} €</span>
+                    <span className="text-lg font-extrabold tabular-nums text-gray-900 whitespace-nowrap">{fmt(a.price)}</span>
                   </div>
                   <div className="flex items-end justify-between gap-2 mt-3">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -747,7 +755,7 @@ export default function SellerArticlesPage() {
           <div className="pointer-events-auto flex w-full max-w-lg items-center gap-2 rounded-2xl bg-gray-900 p-2 text-white shadow-2xl">
             <button
               type="button" onClick={() => setSelected(new Set())}
-              className="shrink-0 rounded-xl px-2.5 text-white/60! hover:text-white! hover:bg-white/10"
+              className="shrink-0 rounded-xl px-2.5 text-white/60 hover:text-white hover:bg-white/10"
               aria-label="Auswahl aufheben" title="Auswahl aufheben"
             >
               <IconX />

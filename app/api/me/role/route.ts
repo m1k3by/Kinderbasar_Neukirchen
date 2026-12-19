@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../lib/prisma';
-import { requireAuth } from '../../../lib/apiAuth';
+import { requireAuth, rejectTokenOfEarlierHolder } from '../../../lib/apiAuth';
 import { setEmployeeStatus } from '../../../lib/employeeRole';
-import { createToken, SESSION_MAX_AGE_SECONDS } from '../../../lib/auth';
+import { createToken, sessionCookieOptions } from '../../../lib/auth';
 
 /**
  * PUT /api/me/role  body: { isEmployee: boolean }
@@ -36,11 +36,15 @@ export async function PUT(request: Request) {
 
     const seller = await prisma.seller.findUnique({
       where: { sellerId: auth.sellerId },
-      select: { isOrga: true, isCashier: true },
+      select: { isOrga: true, isCashier: true, createdAt: true },
     });
     if (!seller) {
       return NextResponse.json({ error: 'Verkäufer nicht gefunden' }, { status: 404 });
     }
+    // Ohne diese Prüfung stellte die Route dem Vorbesitzer ein frisches Token aus, das danach
+    // jede Prüfung auf das Ausstellungsdatum besteht.
+    const rejected = rejectTokenOfEarlierHolder(auth, seller.createdAt);
+    if (rejected) return rejected;
 
     const orgaRemoved = !isEmployee && seller.isOrga;
     const updated = await setEmployeeStatus(auth.sellerId, isEmployee);
@@ -63,13 +67,7 @@ export async function PUT(request: Request) {
       role: updated.isEmployee ? 'employee' : 'seller',
       isEmployee: updated.isEmployee,
       isCashier: seller.isCashier,
-    }), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: SESSION_MAX_AGE_SECONDS,
-      path: '/',
-    });
+    }), sessionCookieOptions());
 
     return response;
   } catch (error) {

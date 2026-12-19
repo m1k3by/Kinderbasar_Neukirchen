@@ -14,14 +14,10 @@ interface Task {
   timeFrom?: string | null;
   timeTo?: string | null;
   capacity: number;
-  signups?: {
-    sellerId: number;
-    seller: {
-      firstName: string;
-      lastName: string;
-    };
-  }[];
-  _count?: {
+  /** Für Nicht-Admins nur die eigene Anmeldung (GET /api/tasks). */
+  signups: { sellerId: number }[];
+  /** Belegung der Schicht in diesem Basar, alle Helfer. */
+  _count: {
     signups: number;
   };
 }
@@ -29,7 +25,7 @@ interface Task {
 interface Cake {
   id: string;
   cakeName: string;
-  sellerId?: number;
+  mine: boolean;
 }
 
 interface Basar {
@@ -59,15 +55,18 @@ export default function EmployeePage() {
   const [sellerNumber, setSellerNumber] = useState(0);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [cakes, setCakes] = useState<Cake[]>([]);
-  const [myCakes, setMyCakes] = useState<Cake[]>([]);
   const [cakeName, setCakeName] = useState('');
+  // Laufende Anfragen: Knopf gesperrt, sonst sendet ein Doppeltipp zweimal.
+  const [togglingTaskId, setTogglingTaskId] = useState<string | null>(null);
+  const [addingCake, setAddingCake] = useState(false);
   const [editingCakeId, setEditingCakeId] = useState<string | null>(null);
   const [editingCakeName, setEditingCakeName] = useState('');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
   const [basars, setBasars] = useState<Basar[]>([]);
   const [helferlisteBasarId, setHelferlisteBasarId] = useState<string>('');
   const [isCashier, setIsCashier] = useState(false);
   const activeBasars = basars.filter(b => b.status === 'ACTIVE');
+  const myCakes = cakes.filter(c => c.mine);
 
   useEffect(() => {
     // Get sellerId from cookie
@@ -86,12 +85,6 @@ export default function EmployeePage() {
   }, [sellerId]);
 
   async function loadSellerInfo() {
-    const id = sellerId || (() => {
-      const c = document.cookie.split(';').find(c => c.trim().startsWith('sellerId='));
-      return c ? c.split('=')[1].trim() : '';
-    })();
-    if (!id) return;
-
     try {
       const [meRes, basarsRes] = await Promise.all([
         fetch('/api/me'),
@@ -117,15 +110,6 @@ export default function EmployeePage() {
     }
   }
 
-  useEffect(() => {
-    if (sellerId && cakes.length > 0) {
-      const myExistingCakes = cakes.filter((c: any) => c.sellerId === parseInt(sellerId, 10));
-      setMyCakes(myExistingCakes);
-    } else {
-      setMyCakes([]);
-    }
-  }, [sellerId, cakes]);
-
   const loadData = useCallback(async () => {
     if (!helferlisteBasarId) return;
     const q = `?basarId=${encodeURIComponent(helferlisteBasarId)}`;
@@ -136,21 +120,11 @@ export default function EmployeePage() {
       ]);
 
       if (tasksRes.ok) setTasks(await tasksRes.json());
-      if (cakesRes.ok) {
-        const allCakes = await cakesRes.json();
-        setCakes(allCakes);
-        
-        // Check if current user has cakes
-        if (sellerId) {
-          const sellerIdInt = parseInt(sellerId, 10);
-          const myExistingCakes = allCakes.filter((c: Cake & { sellerId: number }) => c.sellerId === sellerIdInt);
-          setMyCakes(myExistingCakes);
-        }
-      }
+      if (cakesRes.ok) setCakes(await cakesRes.json());
     } catch (error) {
       console.error('Error loading data:', error);
     }
-  }, [helferlisteBasarId, sellerId]);
+  }, [helferlisteBasarId]);
 
   // Muss unterhalb von loadData stehen: die Abhaengigkeitsliste wird beim Rendern
   // ausgewertet, eine const-Deklaration weiter unten waere zu diesem Zeitpunkt noch in der
@@ -160,18 +134,18 @@ export default function EmployeePage() {
   }, [loadData]);
 
   async function handleTaskToggle(taskId: string) {
-    if (!sellerId) return;
+    if (!sellerId || togglingTaskId === taskId) return;
 
     try {
       const task = tasks.find(t => t.id === taskId);
       const sellerIdInt = parseInt(sellerId, 10);
-      const isSignedUp = task?.signups?.some(s => s.sellerId === sellerIdInt);
+      const isSignedUp = task?.signups.some(s => s.sellerId === sellerIdInt);
 
       // Wenn User sich eintragen will (nicht austragen), prüfe auf Zeitüberschneidungen
       if (!isSignedUp && task?.timeFrom && task?.timeTo) {
         // Finde alle Tasks, für die der User bereits eingetragen ist
         const mySignedUpTasks = tasks.filter(t => 
-          t.signups?.some(s => s.sellerId === sellerIdInt)
+          t.signups.some(s => s.sellerId === sellerIdInt)
         );
 
         // Prüfe auf Überschneidungen
@@ -186,24 +160,29 @@ export default function EmployeePage() {
         }
       }
 
+      // Knopf bis zur Antwort sperren: ein Doppeltipp trug sonst ein und gleich wieder aus.
+      setTogglingTaskId(taskId);
+
       // Optimistic UI update - sofort aktualisieren
       if (isSignedUp) {
         // Sofort aus Liste entfernen (optimistisch)
         setTasks(prevTasks => prevTasks.map(t => 
           t.id === taskId 
-            ? { ...t, signups: t.signups?.filter(s => s.sellerId !== sellerIdInt) }
+            ? {
+                ...t,
+                signups: t.signups.filter(s => s.sellerId !== sellerIdInt),
+                _count: { signups: t._count.signups - 1 },
+              }
             : t
         ));
       } else {
         // Sofort hinzufügen (optimistisch)
-        setTasks(prevTasks => prevTasks.map(t => 
-          t.id === taskId 
-            ? { 
-                ...t, 
-                signups: [...(t.signups || []), { 
-                  sellerId: sellerIdInt, 
-                  seller: { firstName: '', lastName: '' } 
-                }] 
+        setTasks(prevTasks => prevTasks.map(t =>
+          t.id === taskId
+            ? {
+                ...t,
+                signups: [...t.signups, { sellerId: sellerIdInt }],
+                _count: { signups: t._count.signups + 1 },
               }
             : t
         ));
@@ -217,7 +196,7 @@ export default function EmployeePage() {
         );
 
         if (res.ok) {
-          setMessage('✓ Erfolgreich ausgetragen');
+          setMessage({ text: '✓ Erfolgreich ausgetragen', kind: 'success' });
         } else {
           // Bei Fehler: zurücksetzen
           loadData();
@@ -232,7 +211,7 @@ export default function EmployeePage() {
         });
 
         if (res.ok) {
-          setMessage('✓ Erfolgreich eingetragen');
+          setMessage({ text: '✓ Erfolgreich eingetragen', kind: 'success' });
         } else {
           // Bei Fehler: zurücksetzen
           loadData();
@@ -241,11 +220,13 @@ export default function EmployeePage() {
         }
       }
 
-      setTimeout(() => setMessage(''), 2000);
+      setTimeout(() => setMessage(null), 2000);
     } catch (error) {
       console.error('Error toggling task:', error);
       loadData(); // Bei Fehler neu laden
       alert('Fehler beim Aktualisieren');
+    } finally {
+      setTogglingTaskId(null);
     }
   }
 
@@ -253,6 +234,7 @@ export default function EmployeePage() {
     e.preventDefault();
     if (!cakeName.trim() || !sellerId || !helferlisteBasarId) return;
 
+    setAddingCake(true);
     try {
       // Create new cake
       const res = await fetch('/api/cakes', {
@@ -266,19 +248,21 @@ export default function EmployeePage() {
       });
 
       if (res.ok) {
-        setMessage('✓ Kuchen erfolgreich hinzugefügt');
+        setMessage({ text: '✓ Kuchen erfolgreich hinzugefügt', kind: 'success' });
         setCakeName('');
         loadData();
       } else {
         const data = await res.json();
-        setMessage(data.error || 'Fehler beim Hinzufügen');
+        setMessage({ text: data.error || 'Fehler beim Hinzufügen', kind: 'error' });
       }
 
-      setTimeout(() => setMessage(''), 3000);
+      setTimeout(() => setMessage(null), 3000);
     } catch (error) {
       console.error('Error adding cake:', error);
-      setMessage('Fehler beim Hinzufügen');
-      setTimeout(() => setMessage(''), 3000);
+      setMessage({ text: 'Fehler beim Hinzufügen', kind: 'error' });
+      setTimeout(() => setMessage(null), 3000);
+    } finally {
+      setAddingCake(false);
     }
   }
 
@@ -293,20 +277,20 @@ export default function EmployeePage() {
       });
 
       if (res.ok) {
-        setMessage('✓ Kuchen erfolgreich aktualisiert');
+        setMessage({ text: '✓ Kuchen erfolgreich aktualisiert', kind: 'success' });
         setEditingCakeId(null);
         setEditingCakeName('');
         loadData();
       } else {
         const data = await res.json();
-        setMessage(data.error || 'Fehler beim Aktualisieren');
+        setMessage({ text: data.error || 'Fehler beim Aktualisieren', kind: 'error' });
       }
 
-      setTimeout(() => setMessage(''), 3000);
+      setTimeout(() => setMessage(null), 3000);
     } catch (error) {
       console.error('Error updating cake:', error);
-      setMessage('Fehler beim Aktualisieren');
-      setTimeout(() => setMessage(''), 3000);
+      setMessage({ text: 'Fehler beim Aktualisieren', kind: 'error' });
+      setTimeout(() => setMessage(null), 3000);
     }
   }
 
@@ -329,7 +313,7 @@ export default function EmployeePage() {
       });
 
       if (res.ok) {
-        setMessage('✓ Kuchen erfolgreich gelöscht');
+        setMessage({ text: '✓ Kuchen erfolgreich gelöscht', kind: 'success' });
         if (editingCakeId === cakeId) {
           setEditingCakeId(null);
           setEditingCakeName('');
@@ -337,14 +321,14 @@ export default function EmployeePage() {
         loadData();
       } else {
         const data = await res.json();
-        setMessage(data.error || 'Fehler beim Löschen');
+        setMessage({ text: data.error || 'Fehler beim Löschen', kind: 'error' });
       }
 
-      setTimeout(() => setMessage(''), 3000);
+      setTimeout(() => setMessage(null), 3000);
     } catch (error) {
       console.error('Error deleting cake:', error);
-      setMessage('Fehler beim Löschen');
-      setTimeout(() => setMessage(''), 3000);
+      setMessage({ text: 'Fehler beim Löschen', kind: 'error' });
+      setTimeout(() => setMessage(null), 3000);
     }
   }
 
@@ -387,9 +371,9 @@ export default function EmployeePage() {
             Mitarbeiter-only Funktionen: Kasse, Helferliste, Kuchenliste. */}
         {message && (
           <div className={`mb-6 px-6 py-3 rounded-lg font-medium text-center animate-fade-in ${
-            message.includes('Fehler') ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-green-100 text-green-800 border border-green-200'
+            message.kind === 'error' ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-green-100 text-green-800 border border-green-200'
           }`}>
-            {message}
+            {message.text}
           </div>
         )}
 
@@ -469,9 +453,9 @@ export default function EmployeePage() {
                 <div className="grid md:grid-cols-2 gap-6">
                   {dayTasks.length > 0 ? (
                     dayTasks.map((task) => {
-                      const signupCount = task.signups?.length || 0;
+                      const signupCount = task._count.signups;
                       const sellerIdInt = parseInt(sellerId, 10);
-                      const isSignedUp = task.signups?.some(s => s.sellerId === sellerIdInt) || false;
+                      const isSignedUp = task.signups.some(s => s.sellerId === sellerIdInt);
                       const isFull = signupCount >= task.capacity;
 
                       return (
@@ -496,7 +480,7 @@ export default function EmployeePage() {
                           </div>
                           <button
                             onClick={() => handleTaskToggle(task.id)}
-                            disabled={!isSignedUp && isFull}
+                            disabled={togglingTaskId === task.id || (!isSignedUp && isFull)}
                             className={`w-full py-2 px-4 rounded font-medium shadow text-lg transition-colors ${
                               isSignedUp
                                 ? 'bg-red-500 hover:bg-red-600 text-white active:bg-red-700'
@@ -596,9 +580,10 @@ export default function EmployeePage() {
             />
             <button
               type="submit"
-              className="bg-yellow-500 hover:bg-yellow-600 text-gray-800 px-6 py-3 rounded font-medium shadow text-base"
+              disabled={addingCake}
+              className="bg-yellow-500 hover:bg-yellow-600 text-gray-800 px-6 py-3 rounded font-medium shadow text-base disabled:opacity-50"
             >
-              Hinzufügen
+              {addingCake ? 'Wird hinzugefügt…' : 'Hinzufügen'}
             </button>
           </div>
         </form>

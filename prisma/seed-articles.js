@@ -93,7 +93,35 @@ function parseArgs(argv) {
   };
 }
 
+/**
+ * Same rule as assertLocalDatabaseUrls in e2e/seed.ts: this script writes, so it runs only
+ * against a local database. Prisma may read .env without filling process.env, so the file is
+ * read here too; a value set in the shell wins, as it does for Prisma.
+ */
+function assertLocalDatabaseUrls() {
+  let envFile = '';
+  try {
+    envFile = require('fs').readFileSync(require('path').join(__dirname, '..', '.env'), 'utf8');
+  } catch { /* no .env: only process.env counts */ }
+  for (const name of ['POSTGRES_PRISMA_URL', 'POSTGRES_URL_NON_POOLING']) {
+    const fromFile = (envFile.match(new RegExp(`^\\s*${name}\\s*=\\s*"?([^"\\n\\r]+)"?`, 'm')) || [])[1];
+    const url = process.env[name] || fromFile;
+    if (!url) throw new Error(`Abbruch: ${name} fehlt.`);
+    let host;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      throw new Error(`Abbruch: ${name} ist keine gültige URL.`);
+    }
+    if (host !== 'localhost' && host !== '127.0.0.1') {
+      throw new Error(`Abbruch: ${name} zeigt auf ${host}, nicht auf localhost oder 127.0.0.1.`);
+    }
+  }
+}
+
 async function main() {
+  // Before the first query: seller and basar lookups below already read the database.
+  assertLocalDatabaseUrls();
   const { sellerId, count, basarId, undo, yes } = parseArgs(process.argv.slice(2));
 
   if (!Number.isInteger(sellerId)) {
@@ -115,17 +143,6 @@ async function main() {
     process.exit(1);
   }
 
-  // Schreibt in die Datenbank aus .env – im Zweifel die Produktivdatenbank. Prisma lädt
-  // .env intern, ohne process.env zu füllen; deshalb hier selbst nachsehen. Ohne diese
-  // Zeile sieht man nicht, ob man gerade Produktivdaten anfasst.
-  const host = (() => {
-    try {
-      const env = require('fs').readFileSync(require('path').join(__dirname, '..', '.env'), 'utf8');
-      const url = (env.match(/^\s*(?:POSTGRES_PRISMA_URL|DATABASE_URL)\s*=\s*"?([^"\n\r]+)"?/m) || [])[1] || '';
-      return url.replace(/\/\/[^@]*@/, '//***@') || '(unbekannt)';
-    } catch { return '(unbekannt)'; }
-  })();
-  console.log(`Ziel:      ${host}`);
   console.log(`Basar:     ${basar.title} (${basar.id}, Status ${basar.status})`);
   console.log(`Verkäufer: ${seller.firstName} ${seller.lastName} #${sellerId}`);
   console.log(undo ? 'Aktion:    Beispielartikel LÖSCHEN' : `Aktion:    ${count} Beispielartikel anlegen`);

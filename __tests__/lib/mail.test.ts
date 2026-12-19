@@ -18,6 +18,13 @@ describe('sendMail', () => {
     sendMailMock.mockClear();
   });
 
+  // Ohne requireTLS schickt nodemailer bei einem Server ohne STARTTLS Zugangsdaten und Mails
+  // (Reset-Links, Temp-Passwörter) im Klartext.
+  it('verlangt TLS für die SMTP-Verbindung', async () => {
+    const nodemailer = (await import('nodemailer')).default;
+    expect(nodemailer.createTransport).toHaveBeenCalledWith(expect.objectContaining({ requireTLS: true }));
+  });
+
   it('calls transporter.sendMail with correct from/to/subject/html', async () => {
     await sendMail('recipient@test.com', 'Test Subject', '<p>hello</p>');
     expect(sendMailMock).toHaveBeenCalledOnce();
@@ -25,25 +32,6 @@ describe('sendMail', () => {
     expect(opts.to).toBe('recipient@test.com');
     expect(opts.subject).toBe('Test Subject');
     expect(opts.html).toBe('<p>hello</p>');
-  });
-
-  it('does not include attachments key when not provided', async () => {
-    await sendMail('a@b.com', 's', '<h1>hi</h1>');
-    const opts = sendMailMock.mock.calls[0][0];
-    expect(opts.attachments).toBeUndefined();
-  });
-
-  it('does not include attachments key for empty array', async () => {
-    await sendMail('a@b.com', 's', 'html', []);
-    const opts = sendMailMock.mock.calls[0][0];
-    expect(opts.attachments).toBeUndefined();
-  });
-
-  it('includes attachments when a non-empty array is provided', async () => {
-    const attachments = [{ filename: 'test.pdf', content: Buffer.from('pdf') }];
-    await sendMail('a@b.com', 's', 'html', attachments);
-    const opts = sendMailMock.mock.calls[0][0];
-    expect(opts.attachments).toEqual(attachments);
   });
 
   it('propagates errors from transporter.sendMail', async () => {

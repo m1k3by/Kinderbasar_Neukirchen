@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { requireAdmin } from '@/app/lib/apiAuth';
 import { prisma } from '@/app/lib/prisma';
 import { readAttachment, validateBody, validateTitle } from '@/app/lib/posts';
@@ -63,6 +64,9 @@ export async function DELETE(_request: Request, { params }: Ctx) {
     await prisma.post.delete({ where: { id } });
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return NextResponse.json({ error: 'Beitrag nicht gefunden' }, { status: 404 });
+    }
     console.error('DELETE /api/admin/posts/[id] error:', error);
     return NextResponse.json({ error: 'Beitrag konnte nicht gelöscht werden' }, { status: 500 });
   }

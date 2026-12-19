@@ -90,5 +90,18 @@ export async function rateLimit(identifier: string, config: RateLimitConfig): Pr
     const { success } = await getLimiter(config).limit(identifier);
     return success;
   }
+  reportMemoryFallbackInProductionOnce();
   return memoryRateLimit(identifier, config);
+}
+
+let memoryFallbackReported = false;
+
+// In Produktion zählt ohne Upstash jede Instanz für sich, jede Grenze wirkt dann nur scheinbar.
+// Laut melden statt werfen: ein Wurf beim Start nähme Login und Kasse mit vom Netz.
+function reportMemoryFallbackInProductionOnce(): void {
+  if (memoryFallbackReported || process.env.VERCEL_ENV !== 'production') return;
+  memoryFallbackReported = true;
+  console.error('rateLimit error:', new Error(
+    'UPSTASH_REDIS_REST_URL oder UPSTASH_REDIS_REST_TOKEN fehlt in Produktion: Rate-Limits zählen nur je Instanz'
+  ));
 }

@@ -21,10 +21,10 @@ export async function POST(request: NextRequest) {
       message: `Alle Aufgaben-Anmeldungen dieses Basars wurden gelöscht. ${result.count} Einträge entfernt.`,
       count: result.count,
     });
-  } catch (error: any) {
-    console.error('Error clearing task signups:', error);
+  } catch (error) {
+    console.error('POST /api/admin/clear-task-signups error:', error);
     return NextResponse.json(
-      { error: 'Fehler beim Löschen der Aufgaben-Anmeldungen: ' + error.message },
+      { error: 'Fehler beim Löschen der Aufgaben-Anmeldungen' },
       { status: 500 }
     );
   }

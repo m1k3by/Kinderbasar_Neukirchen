@@ -33,7 +33,7 @@ function makeRequest() {
 }
 
 const openBasar = { id: 'basar-1', status: 'OPEN' };
-const fakeArticle = { id: 'art-1', sellerArticleId: 'sa-1', basarSeller: { sellerId: 1234 } };
+const fakeArticle = { id: 'art-1', sellerArticleId: 'sa-1', status: 'AVAILABLE', basarSeller: { sellerId: 1234 }, _count: { sales: 0 } };
 
 describe('DELETE /api/basars/[id]/articles/[artId]', () => {
   beforeEach(() => {
@@ -108,6 +108,41 @@ describe('DELETE /api/basars/[id]/articles/[artId]', () => {
       basarSeller: { basarId: 'basar-1' },
     });
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  // ACTIVE → OPEN ist erlaubt (app/lib/basarStatus.ts): danach steht ein verkaufter oder
+  // stornierter Artikel in einem offenen Basar. Seine Sale-Zeilen halten den Fremdschlüssel.
+  describe('Artikel mit Verkaufshistorie', () => {
+    it('lädt die Zahl der Verkäufe mit dem Artikel', async () => {
+      cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+      prismaMock.basar.findUnique.mockResolvedValue(openBasar);
+      prismaMock.article.findFirst.mockResolvedValue(fakeArticle);
+      prismaMock.article.delete.mockResolvedValue({ id: 'art-1' });
+      await DELETE(makeRequest(), makeContext());
+      expect(prismaMock.article.findFirst.mock.calls[0][0].include).toEqual({
+        basarSeller: true,
+        _count: { select: { sales: true } },
+      });
+    });
+
+    it('verkaufter Artikel: 409, nichts gelöscht', async () => {
+      cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+      prismaMock.basar.findUnique.mockResolvedValue(openBasar);
+      prismaMock.article.findFirst.mockResolvedValue({ ...fakeArticle, status: 'SOLD', _count: { sales: 1 } });
+      const res = await DELETE(makeRequest(), makeContext());
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toMatch(/verkauft/);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('stornierter Artikel (AVAILABLE, aber mit Sale-Zeile): 409, nichts gelöscht', async () => {
+      cookiesGetMock.mockReturnValue({ value: adminToken() });
+      prismaMock.basar.findUnique.mockResolvedValue(openBasar);
+      prismaMock.article.findFirst.mockResolvedValue({ ...fakeArticle, _count: { sales: 1 } });
+      const res = await DELETE(makeRequest(), makeContext());
+      expect(res.status).toBe(409);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
   });
 
   it('admin can delete any article', async () => {

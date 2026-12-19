@@ -4,6 +4,30 @@ import bcrypt from 'bcrypt';
 import { BASAR_A, BASAR_B, HELFER, TASKS } from './fixtures';
 
 /**
+ * Bricht ab, wenn eine der beiden Datenbank-URLs fehlt oder nicht auf localhost/127.0.0.1
+ * zeigt. Beide, weil `db push` directUrl (POSTGRES_URL_NON_POOLING) nutzt und der
+ * Prisma-Client url (POSTGRES_PRISMA_URL); fehlt eine in .env.test, greift die aus .env, und
+ * die zeigt auf die Produktion. Die Meldung nennt nur den Host, nie die URL mit Passwort.
+ */
+export function assertLocalDatabaseUrls(env: Record<string, string | undefined>): void {
+  for (const name of ['POSTGRES_PRISMA_URL', 'POSTGRES_URL_NON_POOLING']) {
+    const url = env[name];
+    if (!url) {
+      throw new Error(`Abbruch: ${name} fehlt. In .env.test auf eine lokale Testdatenbank setzen.`);
+    }
+    let host: string;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      throw new Error(`Abbruch: ${name} ist keine gültige URL.`);
+    }
+    if (host !== 'localhost' && host !== '127.0.0.1') {
+      throw new Error(`Abbruch: ${name} zeigt auf ${host}, nicht auf localhost oder 127.0.0.1.`);
+    }
+  }
+}
+
+/**
  * globalSetup fuer den E2E-Lauf: leert die Testdatenbank und legt zwei Basare, drei
  * Aufgaben und einen Mitarbeiter an.
  *
@@ -19,6 +43,8 @@ export default async function globalSetup() {
       'ausdruecklich freigegebene Testdatenbank (.env.test).'
     );
   }
+  // Vor `db push`: der laeuft vor der Zaehlung fremder Verkaeufer und darf Daten verwerfen.
+  assertLocalDatabaseUrls(process.env);
 
   const prisma = new PrismaClient();
   try {

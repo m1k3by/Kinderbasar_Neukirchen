@@ -111,6 +111,26 @@ describe('POST /api/basars/[id]/articles/import', () => {
     expect((await res.json()).error).toMatch(/bereits/i);
   });
 
+  it('liest nur Archiv-Einträge, die nie verkauft wurden (wie soldPreviously)', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.basar.findUnique.mockResolvedValue(openBasar);
+    prismaMock.basarSeller.upsert.mockResolvedValue(fakeBasarSeller);
+    prismaMock.article.count.mockResolvedValue(0);
+    // Die Datenbank filtert den verkauften Eintrag weg: der Mock liefert, was sie liefern würde.
+    prismaMock.sellerArticle.findMany.mockResolvedValue([]);
+
+    const res = await POST(makePostRequest({ sellerArticleIds: ['sa-sold'] }), makeContext());
+
+    expect(prismaMock.sellerArticle.findMany.mock.calls[0][0].where).toEqual({
+      id: { in: ['sa-sold'] },
+      sellerId: 1234,
+      articles: { none: { status: 'SOLD' } },
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/schon verkauft/);
+    expect(prismaMock.article.createManyAndReturn).not.toHaveBeenCalled();
+  });
+
   it('does NOT apply the maxSellers limit to the archive import', async () => {
     // Wie bei POST /articles: eine inaktive Zeile belegt keinen Teilnehmerplatz, ein
     // ausgebuchter Basar darf die Artikelanlage deshalb nicht blockieren.

@@ -71,4 +71,17 @@ describe('POST /api/admin/clear-task-signups', () => {
     const res = await POST(makeRequest());
     expect(res.status).toBe(500);
   });
+
+  it('gibt die Datenbankmeldung nicht an den Client, protokolliert aber den Fehler selbst', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    const dbError = new Error('Invalid `prisma.taskSignup.deleteMany()` invocation: connection refused');
+    prismaMock.taskSignup.deleteMany.mockRejectedValue(dbError);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await POST(makeRequest());
+
+    expect(await res.json()).toEqual({ error: 'Fehler beim Löschen der Aufgaben-Anmeldungen' });
+    expect(consoleErrorSpy).toHaveBeenCalledWith('POST /api/admin/clear-task-signups error:', dbError);
+    consoleErrorSpy.mockRestore();
+  });
 });

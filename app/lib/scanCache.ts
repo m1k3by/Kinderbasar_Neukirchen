@@ -23,3 +23,13 @@ export function staleArticleCacheKeys(allKeys: string[], currentBasarId: string)
   const keep = new Set([articleCacheKey(currentBasarId), articleCacheEtagKey(currentBasarId)]);
   return allKeys.filter(k => k.startsWith(PREFIX) && !keep.has(k));
 }
+
+/**
+ * Was der Logout vom Gerät löscht: den Artikelcache jedes Basars, mit den Verkäufernamen.
+ *
+ * Bleiben: `pending-sale-*` (eingenommenes, noch nicht übertragenes Geld) und der Warenkorb
+ * `kasse-cart-*`, der laut app/lib/kasseCart.ts Abmelden und Neuanmeldung überstehen muss.
+ */
+export function articleCacheKeysToClearOnLogout(allKeys: string[]): string[] {
+  return allKeys.filter(k => k.startsWith(PREFIX));
+}

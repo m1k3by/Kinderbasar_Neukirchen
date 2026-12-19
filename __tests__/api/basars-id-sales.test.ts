@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dec } from '../helpers/decimal';
-import { adminToken, sellerToken, cashierToken } from '../helpers/tokens';
+import { adminToken, sellerToken, cashierToken, sellerTokenIssuedHourAgo } from '../helpers/tokens';
 
 const cookiesGetMock = vi.hoisted(() => vi.fn());
 vi.mock('next/headers', () => ({
@@ -9,7 +9,7 @@ vi.mock('next/headers', () => ({
 
 const prismaMock = vi.hoisted(() => ({
   // requireCashier() liest isCashier aus der Datenbank, nicht aus dem Token (app/lib/apiAuth.ts).
-  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true }) },
+  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true, createdAt: new Date('2026-01-01T00:00:00Z') }) },
   basar: { findUnique: vi.fn() },
   article: { findMany: vi.fn(), updateManyAndReturn: vi.fn() },
   sale: { findMany: vi.fn(), createManyAndReturn: vi.fn() },
@@ -17,7 +17,7 @@ const prismaMock = vi.hoisted(() => ({
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
-import { POST, GET } from '@/app/api/basars/[id]/sales/route';
+import { POST } from '@/app/api/basars/[id]/sales/route';
 
 function makeContext(id = 'basar-1') {
   return { params: Promise.resolve({ id }) };
@@ -29,12 +29,13 @@ function makePostRequest(body: object) {
     body: JSON.stringify(body),
   });
 }
-function makeGetRequest() {
-  return new Request('http://localhost/api/basars/basar-1/sales');
-}
 
 const activeBasar = { id: 'basar-1', status: 'ACTIVE' };
-const availableArticle = { id: 'art-1', status: 'AVAILABLE', price: dec(3.0), qrCode: 'QR1' };
+/** Teilnahme des Verkäufers, wie die Auflösungs-Query sie mitliefert. */
+function participant(sellerId: number, { isActive = true, isOrga = false } = {}) {
+  return { sellerId, isActive, seller: { isOrga } };
+}
+const availableArticle = { id: 'art-1', status: 'AVAILABLE', price: dec(3.0), qrCode: 'QR1', basarSeller: participant(1001) };
 
 /** Artikel, die die Auflösungs-Query zurückliefert (per qrCode wie per id). */
 function mockArticles(articles: object[]) {
@@ -89,7 +90,18 @@ describe('POST /api/basars/[id]/sales', () => {
     cookiesGetMock.mockReturnValue({ value: cashierToken(42) });
     const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
     expect(res.status).toBe(403);
-    expect(prismaMock.seller.findUnique.mock.calls[0][0]).toEqual({ where: { sellerId: 42 }, select: { isCashier: true } });
+    expect(prismaMock.seller.findUnique.mock.calls[0][0]).toEqual({ where: { sellerId: 42 }, select: { isCashier: true, createdAt: true } });
+    expect(prismaMock.basar.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  // Nummern werden nach dem Löschen neu vergeben; ist der neue Inhaber Kassierer, darf das
+  // Token des gelöschten Vorbesitzers nicht kassieren.
+  it('401 für ein Kassierer-Token, das vor dem Anlegen des Kontos ausgestellt wurde – nichts gebucht', async () => {
+    prismaMock.seller.findUnique.mockResolvedValueOnce({ isCashier: true, createdAt: new Date() });
+    cookiesGetMock.mockReturnValue({ value: sellerTokenIssuedHourAgo(42, { isCashier: true }) });
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+    expect(res.status).toBe(401);
     expect(prismaMock.basar.findUnique).not.toHaveBeenCalled();
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
@@ -175,7 +187,7 @@ describe('POST /api/basars/[id]/sales', () => {
   it('schreibt in einem gemischten Batch nur für tatsächlich umgestellte Artikel einen Sale', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
-    mockArticles([availableArticle, { id: 'art-2', status: 'SOLD', price: dec(5.0), qrCode: 'QR2' }]);
+    mockArticles([availableArticle, { id: 'art-2', status: 'SOLD', price: dec(5.0), qrCode: 'QR2', basarSeller: participant(1002) }]);
     mockSold(['art-1']); // art-2 war schon weg
     const res = await POST(
       makePostRequest({ items: [{ articleId: 'art-1' }, { articleId: 'art-2' }] }),
@@ -206,10 +218,10 @@ describe('POST /api/basars/[id]/sales', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
     mockArticles([]);
-    const res = await POST(makePostRequest({ articleId: 'not-found' }), makeContext());
+    const res = await POST(makePostRequest({ items: [{ articleId: 'not-found' }] }), makeContext());
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.results[0].error).toBeDefined();
+    expect(data.results[0]).toEqual({ error: 'Artikel nicht gefunden', item: { articleId: 'not-found' } });
   });
 
   it('looks up article by qrCode, scoped to this basar', async () => {
@@ -225,7 +237,90 @@ describe('POST /api/basars/[id]/sales', () => {
     // könnte der Artikel eines fremden Basars kassiert werden.
     expect(prismaMock.article.findMany).toHaveBeenCalledWith({
       where: { qrCode: { in: ['QR1'] }, basarSeller: { basarId: 'basar-1' } },
+      include: { basarSeller: { select: { sellerId: true, isActive: true, seller: { select: { isOrga: true } } } } },
     });
+  });
+
+  // Teilnahme: BasarSeller.isActive oder Orga (app/lib/participation.ts). Wer nicht angemeldet
+  // ist, belegt keinen Platz und hat den AGB nicht zugestimmt – sein Artikel wird nicht gebucht.
+  // Die Ablehnung steht je Position in results; der Offline-Sync legt so eine Position zur Prüfung.
+  it('bucht den Artikel eines nicht angemeldeten Verkäufers nicht', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([{ ...availableArticle, basarSeller: participant(1001, { isActive: false }) }]);
+    mockSold(['art-1']);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).results[0]).toEqual({
+      error: 'Verkäufer 1001 ist für diesen Basar nicht angemeldet',
+      articleId: 'art-1',
+    });
+    expect(prismaMock.article.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(prismaMock.sale.createManyAndReturn).not.toHaveBeenCalled();
+  });
+
+  it('bucht im gemischten Warenkorb nur die Artikel angemeldeter Verkäufer', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([
+      availableArticle,
+      { id: 'art-2', status: 'AVAILABLE', price: dec(5.0), qrCode: 'QR2', basarSeller: participant(1002, { isActive: false }) },
+    ]);
+    mockSold(['art-1']);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }, { qrCode: 'QR2' }] }), makeContext());
+
+    const data = await res.json();
+    expect(data.results[0].success).toBe(true);
+    expect(data.results[1].error).toBe('Verkäufer 1002 ist für diesen Basar nicht angemeldet');
+    expect(prismaMock.article.updateManyAndReturn.mock.calls[0][0].where).toEqual({ id: { in: ['art-1'] }, status: 'AVAILABLE' });
+    expect(writtenSales().map((s) => s.articleId)).toEqual(['art-1']);
+  });
+
+  it('bucht Artikel von Orga auch ohne eigene Anmeldung', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([{ ...availableArticle, basarSeller: participant(1001, { isActive: false, isOrga: true }) }]);
+    mockSold(['art-1']);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+
+    expect((await res.json()).results[0].success).toBe(true);
+    expect(writtenSales().map((s) => s.articleId)).toEqual(['art-1']);
+  });
+
+  // Gewählte Regel: nicht ablehnen (Helfer kassieren am Basar auch eigene Artikel, eine Sperre
+  // hielte die Kasse auf), aber jede Buchung eines eigenen Artikels als Logzeile kennzeichnen.
+  it('kennzeichnet die Buchung eigener Artikel durch den Kassierer mit einer Logzeile, bucht aber', async () => {
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    cookiesGetMock.mockReturnValue({ value: cashierToken(1001) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([availableArticle, { id: 'art-3', status: 'AVAILABLE', price: dec(4.0), qrCode: 'QR3', basarSeller: participant(2002) }]);
+    mockSold(['art-1', 'art-3']);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }, { qrCode: 'QR3' }] }), makeContext());
+
+    expect(res.status).toBe(200);
+    expect(writtenSales().map((s) => s.articleId)).toEqual(['art-1', 'art-3']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('[SALES] Kassierer bucht eigene Artikel:', {
+      basarId: 'basar-1', cashierId: 1001, articleIds: ['art-1'],
+    });
+    consoleLogSpy.mockRestore();
+  });
+
+  it('schreibt keine Logzeile, wenn der Kassierer nur fremde Artikel bucht', async () => {
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([availableArticle]);
+    mockSold(['art-1']);
+
+    await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+
+    expect(consoleLogSpy).not.toHaveBeenCalledWith('[SALES] Kassierer bucht eigene Artikel:', expect.anything());
+    consoleLogSpy.mockRestore();
   });
 
   it('admin checkout creates Sale with cashierId null', async () => {
@@ -257,26 +352,65 @@ describe('POST /api/basars/[id]/sales', () => {
     expect(writtenSales()[0].clientTxId).toBe('tx-42');
   });
 
-  // NaN/Infinity can't round-trip through JSON.stringify, so they're represented as
-  // strings here (mirrors what a malformed client payload would actually send).
-  it.each([0, -1, 1001, 'not-a-number', 'Infinity'])('rejects invalid salePrice %p with per-item error, does not 500 the batch', async (badPrice) => {
-    cookiesGetMock.mockReturnValue({ value: adminToken() });
+  // Wiederholung desselben Kassiervorgangs (Antwort verloren, Seite neu geladen, Offline-Sync
+  // nach einem doch angekommenen Versuch): was dieser Vorgang schon gebucht hat, ist für die
+  // Kasse gebucht und kein Fehler. Nur ein Verkauf unter einer anderen clientTxId ist "Bereits verkauft".
+  it('zweiter POST mit derselben clientTxId: schon gebuchte Artikel → Erfolg mit der ersten saleId, kein neuer Sale', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
     prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
-    mockArticles([availableArticle]);
-    const res = await POST(makePostRequest({ items: [{ articleId: 'art-1', salePrice: badPrice }] }), makeContext());
+    mockArticles([
+      { ...availableArticle, status: 'SOLD' },
+      { id: 'art-2', status: 'SOLD', price: dec(5.0), qrCode: 'QR2', basarSeller: participant(1002) },
+    ]);
+    mockSold([]); // beide schon SOLD
+    prismaMock.sale.findMany.mockResolvedValue([{ id: 'sale-first-art-1', articleId: 'art-1', salePrice: dec(3.0) }]);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }, { qrCode: 'QR2' }], clientTxId: 'tx-42' }), makeContext());
+
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.results[0].error).toMatch(/ungültig/i);
-    expect(prismaMock.article.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(data.results[0]).toEqual({ success: true, articleId: 'art-1', saleId: 'sale-first-art-1', salePrice: 3.0 });
+    expect(data.results[1]).toEqual({ error: 'Bereits verkauft', articleId: 'art-2' });
+    expect(prismaMock.sale.findMany).toHaveBeenCalledWith({
+      where: { basarId: 'basar-1', clientTxId: 'tx-42', isCancelled: false, articleId: { in: ['art-1', 'art-2'] } },
+      select: { id: true, articleId: true, salePrice: true },
+    });
+    expect(prismaMock.sale.createManyAndReturn).not.toHaveBeenCalled();
   });
 
-  it('rounds a valid salePrice to 2 decimals', async () => {
-    cookiesGetMock.mockReturnValue({ value: adminToken() });
+  it('ohne clientTxId wird kein früherer Verkauf gesucht', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([{ ...availableArticle, status: 'SOLD' }]);
+    mockSold([]);
+
+    const res = await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+
+    expect((await res.json()).results[0]).toEqual({ error: 'Bereits verkauft', articleId: 'art-1' });
+    expect(prismaMock.sale.findMany).not.toHaveBeenCalled();
+  });
+
+  it('sucht keinen früheren Verkauf, wenn alle Artikel neu gebucht wurden', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
     prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
     mockArticles([availableArticle]);
     mockSold(['art-1']);
-    const res = await POST(makePostRequest({ items: [{ articleId: 'art-1', salePrice: 2.999 }] }), makeContext());
+
+    await POST(makePostRequest({ items: [{ qrCode: 'QR1' }], clientTxId: 'tx-42' }), makeContext());
+
+    expect(prismaMock.sale.findMany).not.toHaveBeenCalled();
+  });
+
+  // Den Preis bestimmt das Etikett, nicht die Kasse: ein Kassierer könnte sonst per direktem
+  // Aufruf einen Artikel für 0,01 € buchen, und die Abrechnung zahlt aus Sale.salePrice aus.
+  it.each([0.01, 0, -1, 1001, 'not-a-number'])('bucht den Artikelpreis, auch wenn der Aufrufer salePrice %p mitschickt', async (sentPrice) => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([availableArticle]); // price: dec(3.0)
+    mockSold(['art-1']);
+    const res = await POST(makePostRequest({ items: [{ articleId: 'art-1', salePrice: sentPrice }] }), makeContext());
     const data = await res.json();
+    expect(data.results[0].success).toBe(true);
     expect(data.results[0].salePrice).toBe(3.0);
     expect(writtenSales()[0].salePrice).toBe(3.0);
   });
@@ -294,7 +428,7 @@ describe('POST /api/basars/[id]/sales', () => {
     const data = await res.json();
     expect(data.results).toHaveLength(2);
     expect(data.results[0].success).toBe(true);
-    expect(data.results[1].error).toBeDefined();
+    expect(data.results[1]).toEqual({ error: 'Artikel nicht gefunden', item: { articleId: 'missing' } });
   });
 
   // Der Warenkorb an der Kasse hat regelmäßig 20+ Artikel. Löst die Route jeden Artikel
@@ -305,7 +439,7 @@ describe('POST /api/basars/[id]/sales', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
     const many = Array.from({ length: 25 }, (_, i) => ({
-      id: `art-${i}`, status: 'AVAILABLE', price: dec(2.0), qrCode: `QR-${i}`,
+      id: `art-${i}`, status: 'AVAILABLE', price: dec(2.0), qrCode: `QR-${i}`, basarSeller: participant(1001),
     }));
     mockArticles(many);
     mockSold(many.map((a) => a.id));
@@ -326,36 +460,97 @@ describe('POST /api/basars/[id]/sales', () => {
   });
 });
 
-describe('GET /api/basars/[id]/sales', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('returns 401 when no token', async () => {
-    cookiesGetMock.mockReturnValue(undefined);
-    const res = await GET(makeGetRequest(), makeContext());
-    expect(res.status).toBe(401);
+// Eine kaputte Form des Bodys ist ein Fehler der Anfrage. Vorher lief sie bis items.filter
+// oder body.items und warf: 500, und der Offline-Sync legte den Verkauf als Serverfehler ab.
+describe('POST /api/basars/[id]/sales – Form des Bodys', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
   });
 
-  it('returns 403 for regular seller', async () => {
-    prismaMock.seller.findUnique.mockResolvedValueOnce({ isCashier: false });
-    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    const res = await GET(makeGetRequest(), makeContext());
-    expect(res.status).toBe(403);
+  it.each([
+    ['items ist kein Array', { items: 'QR1' }],
+    ['items ist ein Objekt', { items: { qrCode: 'QR1' } }],
+    ['ein Eintrag ist kein Objekt', { items: ['QR1'] }],
+    ['ein Eintrag hat weder qrCode noch articleId als Text', { items: [{ qrCode: 42 }] }],
+    ['clientTxId ist kein Text', { items: [{ qrCode: 'QR1' }], clientTxId: 7 }],
+    ['soldAt ist kein Text', { items: [{ qrCode: 'QR1' }], soldAt: 1700000000000 }],
+    ['soldAt ist kein Zeitpunkt', { items: [{ qrCode: 'QR1' }], soldAt: 'gestern' }],
+    ['Body ist null', null],
+    ['items fehlt (Einzelform { qrCode })', { qrCode: 'QR1' }],
+    ['items fehlt (Einzelform { articleId })', { articleId: 'art-1' }],
+  ])('400, wenn %s', async (_case, body) => {
+    const res = await POST(new Request('http://localhost/api/basars/basar-1/sales', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }), makeContext());
+    expect(res.status).toBe(400);
+    expect(prismaMock.article.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
 
-  it('returns sales list → 200', async () => {
-    cookiesGetMock.mockReturnValue({ value: adminToken() });
-    prismaMock.sale.findMany.mockResolvedValue([{ id: 'sale-1', salePrice: dec(3.0) }]);
-    const res = await GET(makeGetRequest(), makeContext());
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.sales).toHaveLength(1);
+  it('400 bei Body, der kein JSON ist', async () => {
+    const res = await POST(new Request('http://localhost/api/basars/basar-1/sales', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{kaputt',
+    }), makeContext());
+    expect(res.status).toBe(400);
+  });
+});
+
+// Ein Offline-Verkauf wird erst beim Sync gebucht. Ohne die Verkaufszeit vom Gerät stünde
+// die Sync-Zeit als soldAt auf PDF, Statistik und Bon-Historie. Übernommen wird sie nur,
+// wenn sie nicht in der Zukunft und höchstens drei Tage alt ist; sonst gilt die Serverzeit.
+describe('POST /api/basars/[id]/sales – Verkaufszeit vom Gerät', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockTransactionSuccess();
+    cookiesGetMock.mockReturnValue({ value: cashierToken(5555) });
+    prismaMock.basar.findUnique.mockResolvedValue(activeBasar);
+    mockArticles([availableArticle]);
+    mockSold(['art-1']);
   });
 
-  it('returns 500 on DB error', async () => {
-    cookiesGetMock.mockReturnValue({ value: adminToken() });
-    prismaMock.sale.findMany.mockRejectedValue(new Error('DB'));
-    const res = await GET(makeGetRequest(), makeContext());
-    expect(res.status).toBe(500);
+  function soldAtWritten() {
+    return {
+      article: prismaMock.article.updateManyAndReturn.mock.calls[0][0].data.soldAt as Date,
+      sale: writtenSales()[0].soldAt as Date,
+      syncedAt: writtenSales()[0].syncedAt as Date,
+    };
+  }
+
+  it('übernimmt eine Verkaufszeit von vor 30 Minuten für Artikel und Verkauf, syncedAt bleibt jetzt', async () => {
+    const soldAt = new Date(Date.now() - 30 * 60 * 1000);
+    const before = Date.now();
+    await POST(makePostRequest({ items: [{ qrCode: 'QR1' }], clientTxId: 'tx-1', soldAt: soldAt.toISOString() }), makeContext());
+    const written = soldAtWritten();
+    expect(written.article.getTime()).toBe(soldAt.getTime());
+    expect(written.sale.getTime()).toBe(soldAt.getTime());
+    expect(written.syncedAt.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
+  it.each([
+    ['in der Zukunft', 60 * 60 * 1000],
+    ['älter als drei Tage', -(3 * 24 + 1) * 60 * 60 * 1000],
+  ])('nimmt die Serverzeit, wenn die Verkaufszeit %s liegt', async (_case, offsetMs) => {
+    const before = Date.now();
+    await POST(makePostRequest({ items: [{ qrCode: 'QR1' }], soldAt: new Date(Date.now() + offsetMs).toISOString() }), makeContext());
+    const after = Date.now();
+    const written = soldAtWritten();
+    expect(written.article.getTime()).toBeGreaterThanOrEqual(before);
+    expect(written.article.getTime()).toBeLessThanOrEqual(after);
+    expect(written.sale.getTime()).toBe(written.article.getTime());
+  });
+
+  it('ohne Verkaufszeit (Live-Kasse): Serverzeit für Artikel und Verkauf', async () => {
+    const before = Date.now();
+    await POST(makePostRequest({ items: [{ qrCode: 'QR1' }] }), makeContext());
+    const written = soldAtWritten();
+    expect(written.article.getTime()).toBeGreaterThanOrEqual(before);
+    expect(written.sale.getTime()).toBe(written.article.getTime());
   });
 });
 

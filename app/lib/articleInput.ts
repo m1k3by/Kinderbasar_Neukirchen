@@ -1,4 +1,4 @@
-import { MAX_ARTICLE_PRICE, PRICE_TOO_HIGH_MESSAGE } from './articlePrice';
+import { findPriceProblem } from './articlePrice';
 
 /** Immer angebotene Tags – es gibt einen Sommer- und einen Winterbasar. */
 export const DEFAULT_TAGS = ['Sommer', 'Winter'] as const;
@@ -36,23 +36,40 @@ export interface ArticleInput {
   tags: string[];
 }
 
+function trimmedTitle(title: unknown): string {
+  return title ? String(title).trim().substring(0, 120) : '';
+}
+
+/**
+ * Prüft die Artikelfelder ohne Preis – für das Bearbeiten (PATCH /api/seller-articles): der
+ * Preis ist nach dem Anlegen gesperrt, ein alter Preis außerhalb des Rasters bleibt gültig.
+ */
+export function parseArticleFields(body: Record<string, unknown>): { data: Omit<ArticleInput, 'price'> } | { error: string } {
+  const { sizeLabel, gender } = body ?? {};
+  const title = trimmedTitle(body?.title);
+  if (!title) return { error: 'Beschreibung ist ein Pflichtfeld' };
+  return {
+    data: {
+      title,
+      sizeLabel: sizeLabel ? String(sizeLabel).substring(0, 40) : null,
+      gender: gender === 'Junge' || gender === 'Mädchen' || gender === 'Unisex' ? gender : null,
+      tags: normalizeTags(body.tags),
+    },
+  };
+}
+
 /**
  * Prüft die Artikelfelder eines Request-Bodys – gemeinsam für das Anlegen im Basar
  * (POST /api/basars/[id]/articles) und im eigenen Artikelbestand (/api/seller-articles).
  */
 export function parseArticleInput(body: Record<string, unknown>): { data: ArticleInput } | { error: string } {
-  const { title, sizeLabel, gender, price } = body ?? {};
-  if (!title || !price) return { error: 'Beschreibung und Preis sind Pflichtfelder' };
-  const priceNum = parseFloat(String(price));
-  if (!Number.isFinite(priceNum) || priceNum <= 0) return { error: 'Preis muss größer als 0 sein' };
-  if (priceNum > MAX_ARTICLE_PRICE) return { error: PRICE_TOO_HIGH_MESSAGE };
-  return {
-    data: {
-      title: String(title).substring(0, 120),
-      sizeLabel: sizeLabel ? String(sizeLabel).substring(0, 40) : null,
-      gender: gender === 'Junge' || gender === 'Mädchen' || gender === 'Unisex' ? gender : null,
-      price: priceNum,
-      tags: normalizeTags(body.tags),
-    },
-  };
+  const price = body?.price;
+  if (!trimmedTitle(body?.title) || price === undefined || price === null || price === '') {
+    return { error: 'Beschreibung und Preis sind Pflichtfelder' };
+  }
+  const priceProblem = findPriceProblem(price);
+  if (priceProblem) return { error: priceProblem };
+  const fields = parseArticleFields(body);
+  if ('error' in fields) return fields;
+  return { data: { ...fields.data, price: Number(price) } };
 }

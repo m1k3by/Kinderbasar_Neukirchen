@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dec } from '../helpers/decimal';
-import { adminToken, sellerToken } from '../helpers/tokens';
+import { adminToken, cashierToken, sellerToken } from '../helpers/tokens';
 
 // ─── next/headers mock ────────────────────────────────────────────────────────
 const cookiesGetMock = vi.hoisted(() => vi.fn());
@@ -79,6 +79,34 @@ describe('GET /api/basars', () => {
     expect(json.basars[0].myParticipation).toBeNull();
   });
 
+  // page=abc ergab skip NaN, limit=-1 ein negatives take: Prisma warf, die Antwort war 500.
+  it.each([
+    ['page=abc'],
+    ['page=0'],
+    ['page=1.5'],
+    ['limit=abc'],
+    ['limit=0'],
+    ['limit=-1'],
+    ['limit=101'],
+    ['limit=12abc'],
+  ])('lehnt %s mit 400 ab, ohne die Datenbank zu fragen', async (query) => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    const res = await GET(makeRequest('GET', undefined, `http://localhost/api/basars?${query}`));
+    expect(res.status).toBe(400);
+    expect(prismaMock.basar.findMany).not.toHaveBeenCalled();
+  });
+
+  it('übernimmt gültige page und limit als skip und take', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.basar.findMany.mockResolvedValue([]);
+    prismaMock.basar.count.mockResolvedValue(0);
+    const res = await GET(makeRequest('GET', undefined, 'http://localhost/api/basars?page=3&limit=100'));
+    expect(res.status).toBe(200);
+    const args = prismaMock.basar.findMany.mock.calls[0][0];
+    expect(args.skip).toBe(200);
+    expect(args.take).toBe(100);
+  });
+
   it('returns 500 on DB error', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     prismaMock.basar.findMany.mockRejectedValue(new Error('DB error'));
@@ -139,9 +167,22 @@ describe('GET /api/basars – Testbasare', () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1046) });
     await GET(makeRequest('GET'));
     const where = prismaMock.basar.findMany.mock.calls[0][0].where;
-    expect(where).toEqual({ isArchived: false, OR: [{ isTest: false }, { invites: { some: { sellerId: 1046 } } }] });
+    expect(where).toEqual({
+      isArchived: false,
+      status: { not: 'DRAFT' },
+      OR: [{ isTest: false }, { invites: { some: { sellerId: 1046 } } }],
+    });
     // Die Gesamtzahl muss dieselbe Menge zählen, sonst verrät sie, dass es mehr Basare gibt.
     expect(prismaMock.basar.count.mock.calls[0][0].where).toEqual(where);
+  });
+
+  // Ein Entwurf trägt Termine, Gebühr und Provision, bevor sie feststehen. Der Filter lag
+  // bisher nur in den Seiten, die Antwort trug die Entwürfe trotzdem.
+  it('Kassierer: keine Basare im Entwurf', async () => {
+    cookiesGetMock.mockReturnValue({ value: cashierToken(2000) });
+    await GET(makeRequest('GET'));
+    expect(prismaMock.basar.findMany.mock.calls[0][0].where.status).toEqual({ not: 'DRAFT' });
+    expect(prismaMock.basar.count.mock.calls[0][0].where.status).toEqual({ not: 'DRAFT' });
   });
 
   it('Admin: alle Basare, wie bisher', async () => {

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../../lib/prisma';
 import { requireAdmin } from '../../../lib/apiAuth';
 
@@ -50,6 +51,9 @@ export async function PATCH(request: Request) {
     const updated = await prisma.errorLog.update({ where: { id }, data: { resolved } });
     return NextResponse.json({ id: updated.id, resolved: updated.resolved });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return NextResponse.json({ error: 'Eintrag nicht gefunden' }, { status: 404 });
+    }
     console.error('PATCH /api/admin/errors error:', error);
     return NextResponse.json({ error: 'Interner Serverfehler' }, { status: 500 });
   }

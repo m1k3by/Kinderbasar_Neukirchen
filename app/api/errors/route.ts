@@ -1,11 +1,9 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { getAuth } from '../../lib/apiAuth';
 import { rateLimit } from '../../lib/rateLimit';
-import { recordError } from '../../lib/errorLog';
-
-function getClientIp(request: Request): string {
-  return request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
-}
+import { recordError, type RecordErrorInput } from '../../lib/errorLog';
+import { getClientIp } from '../../lib/clientIp';
+import { reportedRoute } from '../../lib/clientErrorRoute';
 
 /**
  * POST /api/errors – Fehlermeldung aus dem Browser eines Nutzers.
@@ -25,7 +23,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Zu viele Meldungen' }, { status: 429 });
     }
 
-    const body = await request.json();
+    // Ein unlesbarer Body ist ein Fehler des Melders: 400 über die Prüfung unten, nicht über
+    // console.error, das eine SERVER-Zeile schriebe.
+    const body = await request.json().catch(() => null);
     const { message, route, stack } = body ?? {};
 
     if (!message || typeof message !== 'string' || !message.trim()) {
@@ -34,15 +34,19 @@ export async function POST(request: Request) {
 
     const auth = await getAuth();
 
-    await recordError({
+    const report: RecordErrorInput = {
       source: 'CLIENT',
       message,
-      route: typeof route === 'string' ? route : null,
+      // Auch hier, nicht nur im Browser: ein Gerät mit altem Seitenstand sendet den Pfad roh.
+      route: typeof route === 'string' ? reportedRoute(route) : null,
       stack: typeof stack === 'string' ? stack : null,
       sellerId: auth?.sellerId ?? null,
       role: auth?.role ?? null,
       userAgent: request.headers.get('user-agent'),
-    });
+    };
+    // recordError stellt gegebenenfalls auch die Alarmmail per SMTP zu. after() hält die
+    // Invocation dafür offen, ohne dass die Antwort darauf wartet.
+    after(() => recordError(report));
 
     return new NextResponse(null, { status: 204 });
   } catch (error) {

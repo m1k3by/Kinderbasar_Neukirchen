@@ -2,14 +2,23 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../lib/prisma';
 import { requireAuth } from '../../lib/apiAuth';
 import { requireBasarAccess } from '../../lib/basarAccess';
+import { parseSellerId } from '../../lib/sellerIdInput';
 
-function parseSellerId(value: unknown): number | null {
-  const num = typeof value === 'string' ? parseInt(value, 10) : (value as number);
-  return typeof num === 'number' && !isNaN(num) ? num : null;
+const MAX_CAKE_NAME_LENGTH = 100;
+
+/** Trimmed name, or null when it is no text, empty or too long. */
+function parseCakeName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed.length > MAX_CAKE_NAME_LENGTH) return null;
+  return trimmed;
 }
 
+const INVALID_CAKE_NAME = `Kuchenname muss Text mit 1 bis ${MAX_CAKE_NAME_LENGTH} Zeichen sein`;
+
 // GET /api/cakes – list this basar's cake entries so sellers/employees can see which cake
-// types already exist (without seeing who is bringing them). Admins get full seller details.
+// types already exist (without seeing who is bringing them, only `mine`). Admins get full
+// seller details.
 export async function GET(request: Request) {
   try {
     const authResult = await requireAuth();
@@ -45,9 +54,14 @@ export async function GET(request: Request) {
       },
     });
 
-    return NextResponse.json(cakes);
+    if (auth.role === 'admin') {
+      return NextResponse.json(cakes);
+    }
+    // Die Registrierung ist offen: fremde Nummern gehen nicht an Verkäufer, nur ob es der
+    // eigene Kuchen ist.
+    return NextResponse.json(cakes.map(({ id, cakeName, sellerId }) => ({ id, cakeName, mine: sellerId === auth.sellerId })));
   } catch (error: any) {
-    console.error('Error fetching cakes:', error);
+    console.error('GET /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Kuchen' },
       { status: 500 }
@@ -69,6 +83,10 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    const cakeName = parseCakeName(body.cakeName);
+    if (cakeName === null) {
+      return NextResponse.json({ error: INVALID_CAKE_NAME }, { status: 400 });
+    }
     // Testbasar: nur Admin und Eingeladene (app/lib/basarAccess.ts).
     const denied = await requireBasarAccess(auth, String(body.basarId));
     if (denied) return denied;
@@ -89,7 +107,7 @@ export async function POST(request: Request) {
 
     const cake = await prisma.cake.create({
       data: {
-        cakeName: body.cakeName,
+        cakeName,
         sellerId: sellerIdInt,
         basarId: body.basarId,
       },
@@ -106,7 +124,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(cake);
   } catch (error: any) {
-    console.error('Error creating cake:', error);
+    console.error('POST /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Erstellen des Kuchens' },
       { status: 500 }
@@ -121,13 +139,17 @@ export async function PUT(request: Request) {
     const { auth } = authResult;
 
     const body = await request.json();
-    const { id, cakeName } = body;
+    const { id } = body;
 
-    if (!id || !cakeName) {
+    if (!id || !body.cakeName) {
       return NextResponse.json(
         { error: 'ID und Kuchenname sind erforderlich' },
         { status: 400 }
       );
+    }
+    const cakeName = parseCakeName(body.cakeName);
+    if (cakeName === null) {
+      return NextResponse.json({ error: INVALID_CAKE_NAME }, { status: 400 });
     }
 
     if (auth.role !== 'admin') {
@@ -144,7 +166,7 @@ export async function PUT(request: Request) {
 
     return NextResponse.json(cake);
   } catch (error: any) {
-    console.error('Error updating cake:', error);
+    console.error('PUT /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Aktualisieren des Kuchens' },
       { status: 500 }
@@ -179,7 +201,7 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
-    console.error('Error deleting cake:', error);
+    console.error('DELETE /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Löschen des Kuchens' },
       { status: 500 }

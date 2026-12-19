@@ -60,6 +60,24 @@ describe('GET /api/basars/[id]/articles', () => {
     expect(data.articles).toHaveLength(1);
   });
 
+  // Die Archivübernahme legt viele Artikel in einem Statement an, alle mit demselben
+  // createdAt. Ohne eindeutigen zweiten Schlüssel ist die Reihenfolge an der Seitengrenze offen.
+  it('admin: sortiert nach createdAt und id und blättert ab der id der letzten gelieferten Zeile', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.article.findMany.mockResolvedValue([{ id: 'art-1' }, { id: 'art-2' }, { id: 'art-3' }]);
+
+    const res = await GET(new Request('http://localhost/api/basars/basar-1/articles?limit=2&cursor=art-0'), makeContext());
+
+    const args = prismaMock.article.findMany.mock.calls[0][0];
+    expect(args.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
+    expect(args.cursor).toEqual({ id: 'art-0' });
+    expect(args.skip).toBe(1);
+    expect(args.take).toBe(3);
+    const data = await res.json();
+    expect(data.articles.map((a: { id: string }) => a.id)).toEqual(['art-1', 'art-2']);
+    expect(data.nextCursor).toBe('art-2');
+  });
+
   it('seller: 401 when no sellerId in token', async () => {
     // Admin token has no sellerId - but we want role != admin
     // Use a custom token with no sellerId
@@ -252,17 +270,27 @@ describe('POST /api/basars/[id]/articles', () => {
     expect(prismaMock.article.create).not.toHaveBeenCalled();
   });
 
-  it('Preis 9999.99 wird angenommen und unverändert gespeichert', async () => {
+  // 9999.50 ist der höchste Preis im 0,50-€-Raster unter der Spaltengrenze 9999.99.
+  it('Preis 9999.50 wird angenommen und unverändert gespeichert', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     prismaMock.basar.findUnique.mockResolvedValue(openBasar);
     prismaMock.basarSeller.upsert.mockResolvedValue(fakeBasarSeller);
     prismaMock.article.count.mockResolvedValue(0);
     prismaMock.sellerArticle.create.mockResolvedValue({ id: 'sa-1', title: 'Shirt', qrCode: 'uuid-1' });
     prismaMock.article.create.mockResolvedValue({ id: 'art-1', title: 'Shirt', qrCode: 'uuid-1', status: 'AVAILABLE' });
-    const res = await POST(makePostRequest({ title: 'Shirt', price: 9999.99 }), makeContext());
+    const res = await POST(makePostRequest({ title: 'Shirt', price: 9999.5 }), makeContext());
     expect(res.status).toBe(201);
-    expect(prismaMock.article.create.mock.calls[0][0].data.price).toBe(9999.99);
-    expect(prismaMock.sellerArticle.create.mock.calls[0][0].data.price).toBe(9999.99);
+    expect(prismaMock.article.create.mock.calls[0][0].data.price).toBe(9999.5);
+    expect(prismaMock.sellerArticle.create.mock.calls[0][0].data.price).toBe(9999.5);
+  });
+
+  it('Preis außerhalb des Rasters (3.33) per direktem Aufruf: 400, nichts geschrieben', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.basar.findUnique.mockResolvedValue(openBasar);
+    const res = await POST(makePostRequest({ title: 'Shirt', price: 3.33 }), makeContext());
+    expect(res.status).toBe(400);
+    expect(prismaMock.sellerArticle.create).not.toHaveBeenCalled();
+    expect(prismaMock.article.create).not.toHaveBeenCalled();
   });
 
   it('Tags landen normalisiert am Archiv-Eintrag, nicht am Article', async () => {

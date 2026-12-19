@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import path from 'path';
 import { adminToken, sellerToken } from '../helpers/tokens';
 
 const cookiesGetMock = vi.hoisted(() => vi.fn());
@@ -8,7 +7,7 @@ vi.mock('next/headers', () => ({
 }));
 
 const prismaMock = vi.hoisted(() => ({
-  mailQueue: { findMany: vi.fn(), update: vi.fn() },
+  mailQueue: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
 }));
 vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 
@@ -22,23 +21,29 @@ function makeRequest(query = '') {
 }
 
 const pendingMail = {
-  id: 'mail-1', to: 'a@b.de', subject: 'Hi', html: '<p>hi</p>', attachmentsJson: null,
+  id: 'mail-1', to: 'a@b.de', subject: 'Hi', html: '<p>hi</p>',
   status: 'PENDING', attempts: 0, lastError: null, createdAt: new Date(), sentAt: null,
 };
 
 describe('POST /api/admin/mail-queue', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.mailQueue.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.mailQueue.update.mockResolvedValue({});
+  });
 
   it('returns 401 when no token', async () => {
     cookiesGetMock.mockReturnValue(undefined);
     const res = await POST();
     expect(res.status).toBe(401);
+    expect(prismaMock.mailQueue.findMany).not.toHaveBeenCalled();
   });
 
   it('returns 403 for non-admin', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     const res = await POST();
     expect(res.status).toBe(403);
+    expect(prismaMock.mailQueue.findMany).not.toHaveBeenCalled();
   });
 
   it('does nothing and reports zero when the queue is empty', async () => {
@@ -47,60 +52,52 @@ describe('POST /api/admin/mail-queue', () => {
     const res = await POST();
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ processed: 0, sent: 0, failed: 0 });
+    expect(sendMailMock).not.toHaveBeenCalled();
   });
 
-  it('drains a batch: sends via sendMail and marks SENT with sentAt', async () => {
+  it('drains a batch: claims the row, sends via sendMail and marks SENT', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.mailQueue.findMany.mockResolvedValue([pendingMail]);
     sendMailMock.mockResolvedValue(undefined);
-    prismaMock.mailQueue.update.mockResolvedValue({});
 
     const res = await POST();
 
     expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data).toEqual({ processed: 1, sent: 1, failed: 0 });
-    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Hi', '<p>hi</p>', undefined);
+    expect(await res.json()).toEqual({ processed: 1, sent: 1, failed: 0 });
+    expect(prismaMock.mailQueue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'mail-1', status: 'PENDING', OR: [{ sentAt: null }, { sentAt: { lt: expect.any(Date) } }] },
+      data: { sentAt: expect.any(Date) },
+    });
+    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Hi', '<p>hi</p>');
     expect(prismaMock.mailQueue.update).toHaveBeenCalledWith({
       where: { id: 'mail-1' },
-      data: expect.objectContaining({ status: 'SENT', sentAt: expect.any(Date), lastError: null }),
+      data: { status: 'SENT', lastError: null },
     });
   });
 
-  it('parses attachmentsJson and passes it to sendMail – Pfad auf das aktuelle cwd bezogen', async () => {
-    // Der gespeicherte Pfad wird *nicht* durchgereicht: er stammt aus der Umgebung, die die
-    // Zeile eingereiht hat (auf Vercel /var/task), und zeigt beim Zustellen von woanders ins
-    // Leere. Genau das liess am 26.08.2026 alle vier Registrierungsmails mit ENOENT
-    // scheitern. Die frühere Fassung dieses Tests verlangte das Durchreichen ausdrücklich –
-    // sie hat den Fehler nicht gefunden, sondern festgeschrieben.
+  it('does not send a row another run has claimed in the meantime', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
-    prismaMock.mailQueue.findMany.mockResolvedValue([{
-      ...pendingMail,
-      attachmentsJson: JSON.stringify([{ filename: 'info.jpeg', path: '/var/task/info.jpeg' }]),
-    }]);
-    sendMailMock.mockResolvedValue(undefined);
-    prismaMock.mailQueue.update.mockResolvedValue({});
-
-    await POST();
-
-    expect(sendMailMock).toHaveBeenCalledWith('a@b.de', 'Hi', '<p>hi</p>', [
-      { filename: 'info.jpeg', path: path.join(process.cwd(), 'info.jpeg') },
-    ]);
-  });
-
-  it('increments attempts and keeps status PENDING (retryable) on a failed send below MAX_ATTEMPTS', async () => {
-    cookiesGetMock.mockReturnValue({ value: adminToken() });
-    prismaMock.mailQueue.findMany.mockResolvedValue([{ ...pendingMail, attempts: 1 }]);
-    sendMailMock.mockRejectedValue(new Error('SMTP down'));
-    prismaMock.mailQueue.update.mockResolvedValue({});
+    prismaMock.mailQueue.findMany.mockResolvedValue([pendingMail]);
+    prismaMock.mailQueue.updateMany.mockResolvedValue({ count: 0 });
 
     const res = await POST();
 
-    const data = await res.json();
-    expect(data).toEqual({ processed: 1, sent: 0, failed: 1 });
+    expect(await res.json()).toEqual({ processed: 1, sent: 0, failed: 0 });
+    expect(sendMailMock).not.toHaveBeenCalled();
+    expect(prismaMock.mailQueue.update).not.toHaveBeenCalled();
+  });
+
+  it('increments attempts, releases the claim and keeps status PENDING on a failed send below MAX_ATTEMPTS', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.mailQueue.findMany.mockResolvedValue([{ ...pendingMail, attempts: 1 }]);
+    sendMailMock.mockRejectedValue(new Error('SMTP down'));
+
+    const res = await POST();
+
+    expect(await res.json()).toEqual({ processed: 1, sent: 0, failed: 1 });
     expect(prismaMock.mailQueue.update).toHaveBeenCalledWith({
       where: { id: 'mail-1' },
-      data: expect.objectContaining({ attempts: 2, status: 'PENDING', lastError: expect.stringContaining('SMTP down') }),
+      data: { attempts: 2, status: 'PENDING', sentAt: null, lastError: 'SMTP down' },
     });
   });
 
@@ -108,13 +105,12 @@ describe('POST /api/admin/mail-queue', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.mailQueue.findMany.mockResolvedValue([{ ...pendingMail, attempts: 4 }]); // 4 -> 5th attempt
     sendMailMock.mockRejectedValue(new Error('SMTP down'));
-    prismaMock.mailQueue.update.mockResolvedValue({});
 
     await POST();
 
     expect(prismaMock.mailQueue.update).toHaveBeenCalledWith({
       where: { id: 'mail-1' },
-      data: expect.objectContaining({ attempts: 5, status: 'FAILED' }),
+      data: { attempts: 5, status: 'FAILED', sentAt: null, lastError: 'SMTP down' },
     });
   });
 
@@ -125,25 +121,20 @@ describe('POST /api/admin/mail-queue', () => {
       { ...pendingMail, id: 'mail-2' },
     ]);
     sendMailMock.mockRejectedValueOnce(new Error('fail')).mockResolvedValueOnce(undefined);
-    prismaMock.mailQueue.update.mockResolvedValue({});
 
     const res = await POST();
-    const data = await res.json();
-    expect(data).toEqual({ processed: 2, sent: 1, failed: 1 });
+    expect(await res.json()).toEqual({ processed: 2, sent: 1, failed: 1 });
   });
 
-  it('the batch query includes PENDING and retryable FAILED rows', async () => {
+  it('the batch query takes only unclaimed PENDING rows, fewest attempts first', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.mailQueue.findMany.mockResolvedValue([]);
     await POST();
-    const call = prismaMock.mailQueue.findMany.mock.calls[0][0];
-    expect(call.where.OR).toEqual(
-      expect.arrayContaining([
-        { status: 'PENDING' },
-        { status: 'FAILED', attempts: { lt: 5 } },
-      ])
-    );
-    expect(call.take).toBe(20);
+    expect(prismaMock.mailQueue.findMany).toHaveBeenCalledWith({
+      where: { status: 'PENDING', OR: [{ sentAt: null }, { sentAt: { lt: expect.any(Date) } }] },
+      orderBy: [{ attempts: 'asc' }, { createdAt: 'asc' }],
+      take: 20,
+    });
   });
 
   it('returns 500 on DB error', async () => {

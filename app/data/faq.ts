@@ -1,3 +1,5 @@
+import { MIN_PASSWORD_LENGTH } from '../lib/password';
+
 export type FaqCategory =
   | 'Artikel & Etiketten'
   | 'Abrechnung & Geld'
@@ -62,7 +64,7 @@ export const faqData: FaqItem[] = [
     id: 'seller-etiketten-selbst',
     question: 'Kann ich Etiketten selbst gestalten oder von Hand schreiben?',
     answer:
-      'Nein. Das Etikett muss aus dem System kommen.\n\nAn der Kasse wird ausschließlich der **QR-Code** gescannt – er verbindet den Artikel mit dir und deinem Preis. Ein selbst geschriebenes oder selbst gestaltetes Etikett hat diesen Code nicht und lässt sich nicht verkaufen.\n\nWas du dagegen frei wählen darfst:\n\n– **Das Papier.** Vorgestanzte Bögen (Avery 3475) sind bequem, nötig sind sie nicht – du kannst das PDF auch auf normales Papier drucken und die Etiketten ausschneiden.\n– **Die Befestigung.** Ankleben, antackern, mit Faden anbinden – Hauptsache, das Etikett hält und der QR-Code bleibt flach und gut sichtbar.\n\nNicht ändern darfst du den Inhalt: QR-Code, Verkäufernummer und Preis müssen so bleiben, wie sie im PDF stehen.',
+      'Nein. Das Etikett muss aus dem System kommen.\n\nAn der Kasse wird der **QR-Code** gescannt – er verbindet den Artikel mit dir und deinem Preis. Ein selbst geschriebenes oder selbst gestaltetes Etikett hat diesen Code nicht. Die Kasse muss den Artikel dann von Hand über deine Verkäufernummer suchen, und das hält die Schlange auf.\n\nWas du dagegen frei wählen darfst:\n\n– **Das Papier.** Vorgestanzte Bögen (Avery 3475) sind bequem, nötig sind sie nicht – du kannst das PDF auch auf normales Papier drucken und die Etiketten ausschneiden.\n– **Die Befestigung.** Ankleben, antackern, mit Faden anbinden – Hauptsache, das Etikett hält und der QR-Code bleibt flach und gut sichtbar.\n\nNicht ändern darfst du den Inhalt: QR-Code, Verkäufernummer und Preis müssen so bleiben, wie sie im PDF stehen.',
     keywords: ['selbst', 'selber', 'eigene', 'machen', 'handschriftlich', 'hand', 'schreiben', 'malen', 'basteln', 'gestalten', 'etikett', 'etiketten', 'anhänger', 'ausschneiden', 'normales', 'papier'],
     roles: ['seller', 'employee'],
     category: 'Artikel & Etiketten',
@@ -92,7 +94,7 @@ export const faqData: FaqItem[] = [
     id: 'seller-verkaeufernummer',
     question: 'Was ist meine Verkäufernummer?',
     answer:
-      'Deine Verkäufernummer wird bei der Registrierung automatisch vergeben und per E-Mail mitgeteilt. Du siehst sie:\n– Im Header oben rechts als **"(Verkäufer) Nummer: 123"**\n– Auf der Basar-Seite als **"Deine Verkäufernummer: #123"**\n– Auf allen gedruckten Etiketten\n\nAn der Kasse wird dein Artikel dieser Nummer zugeordnet.',
+      'Deine Verkäufernummer wird bei der Registrierung automatisch vergeben und per E-Mail mitgeteilt. Du siehst sie:\n– Oben in der Kopfzeile neben deinem Namen als **"Nr. 123"**\n– Auf der Basar-Seite als **"Deine Verkäufernummer: #123"**\n– Auf allen gedruckten Etiketten\n\nAn der Kasse wird dein Artikel dieser Nummer zugeordnet.',
     keywords: ['verkäufernummer', 'nummer', 'id', 'meine nummer', 'welche', 'wo', 'finden'],
     roles: ['seller', 'employee'],
     category: 'Konto & Login',
@@ -102,7 +104,7 @@ export const faqData: FaqItem[] = [
     id: 'seller-status',
     question: 'Was bedeutet "Verkäuferstatus inaktiv"?',
     answer:
-      'Wenn dein Status **inaktiv** ist, kannst du keine neuen Artikel anlegen. Du siehst eine orangene Warnung: _"Dein Verkäuferstatus ist aktuell inaktiv."_\n\nDie Teilnahme gilt pro Basar: Auf der Startseite beim gewünschten Basar den Schalter **"Teilnahme"** anklicken und im Dialog AGB und Datenschutzerklärung bestätigen.',
+      'Einen Verkäuferstatus für das ganze Konto gibt es nicht. **Inaktiv** heißt: Du bist für **diesen einen Basar** nicht angemeldet.\n\nArtikel anlegen kannst du trotzdem jederzeit. An der Kasse lassen sich deine Artikel aber nur verkaufen, wenn du für den Basar angemeldet bist.\n\nSo meldest du dich an: Auf deiner Startseite beim gewünschten Basar auf **"Inaktiv – anmelden"** klicken und im Dialog AGB und Datenschutzerklärung bestätigen.',
     keywords: ['status', 'inaktiv', 'aktiv', 'aktivieren', 'verkäuferstatus', 'deaktiviert', 'sperren'],
     roles: ['seller', 'employee'],
     category: 'Konto & Login',
@@ -265,7 +267,7 @@ export const faqData: FaqItem[] = [
     id: 'cashier-preis-aendern',
     question: 'Kann ich den Preis eines Artikels im Warenkorb ändern?',
     answer:
-      'Ja! Im Warenkorb ist das **Preisfeld jedes Artikels direkt editierbar** – klicke einfach darauf und trage den neuen Betrag ein. Das ist z.B. für Verhandlungen oder Korrekturen nützlich.',
+      'Nein. Der Preis im Warenkorb ist nur eine Anzeige. Gebucht wird immer der Preis, den der Verkäufer am Artikel hinterlegt hat.\n\nIst ein Artikel falsch im Warenkorb, entferne ihn über das **"✕"**.',
     keywords: ['preis', 'ändern', 'anpassen', 'korrigieren', 'warenkorb', 'editieren', 'rabatt'],
     roles: ['cashier', 'employee'],
     category: 'Kasse',
@@ -295,7 +297,7 @@ export const faqData: FaqItem[] = [
     id: 'cashier-kauf-abschliessen',
     question: 'Wie schließe ich einen Kauf ab?',
     answer:
-      'Wenn alle Artikel im Warenkorb sind:\n\n1. Im Feld **"Betrag erhalten"** den erhaltenen Geldbetrag eingeben\n2. Die App zeigt dir das **Rückgeld** (grün) oder ob der Betrag nicht reicht (rot)\n3. Klicke auf **"✓ Kassieren (X,XX €)"** (grün)\n\nNach Abschluss: Kassenton, Warenkorb wird geleert.',
+      'Wenn alle Artikel im Warenkorb sind:\n\n1. Im Feld **"Betrag erhalten"** den erhaltenen Geldbetrag eingeben\n2. Die App zeigt dir **"Rückgeld: X,XX €"** (grün) oder, wenn der Betrag nicht reicht, **"Zu wenig: X,XX €"** (rot)\n3. Klicke auf **"✓ Kassieren (X,XX €)"** (grün)\n\nNach Abschluss: Kassenton, Warenkorb wird geleert.',
     keywords: ['abschließen', 'bezahlen', 'kassieren', 'fertig', 'zahlen', 'kauf', 'abschluss', 'rückgeld', 'betrag'],
     roles: ['cashier', 'employee'],
     category: 'Kasse',
@@ -325,7 +327,7 @@ export const faqData: FaqItem[] = [
     id: 'cashier-sync',
     question: 'Wie synchronisiere ich offline gespeicherte Verkäufe?',
     answer:
-      'Sobald du wieder online bist, erscheint ein **oranges Banner** mit der Anzahl ausstehender Transaktionen und dem Button **"Jetzt synchronisieren"**.\n\nDu kannst auch warten – die App synchronisiert automatisch im Hintergrund.',
+      'Sobald du wieder online bist, erscheint ein **oranges Banner** mit der Anzahl ausstehender Transaktionen und dem Button **"Jetzt synchronisieren"**.\n\nDu kannst auch warten: Die App überträgt die Verkäufe von selbst, wenn das Netz zurückkommt, wenn du die Kasse öffnest oder wieder nach vorne holst, und danach jede Minute, solange noch etwas aussteht. Dafür muss die Kassenseite offen sein.',
     keywords: ['synchronisieren', 'sync', 'hochladen', 'übertragen', 'ausstehend', 'warten'],
     roles: ['cashier', 'employee'],
     category: 'Kasse',
@@ -335,7 +337,7 @@ export const faqData: FaqItem[] = [
     id: 'cashier-scanner-fehler',
     question: 'Der Scanner funktioniert nicht – was tun?',
     answer:
-      'Mögliche Ursachen:\n\n– **Kamera-Berechtigung** nicht erteilt → im Browser-Popup erlauben\n– **Schlechtes Licht** → näher herangehen oder besser ausleuchten\n– **QR-Code beschädigt oder verschmutzt** → Etikett glätten und erneut versuchen\n\nEs gibt kein Suchfeld zur manuellen QR-Eingabe. Nur wenn du **offline** bist und ein gescannter Artikel nicht im lokalen Cache gefunden wird, öffnet sich automatisch ein Formular zur manuellen Eingabe von Artikelbezeichnung und Preis. Hilft nichts davon, wende dich an den Basar-Administrator.',
+      'Mögliche Ursachen:\n\n– **Kamera-Berechtigung** nicht erteilt → im Browser-Popup erlauben\n– **Schlechtes Licht** → näher herangehen oder besser ausleuchten\n– **QR-Code beschädigt oder verschmutzt** → Etikett glätten und erneut versuchen\n\nLässt sich der Code nicht lesen, tippe auf **"⌨ Manuell"**. Gib die **Verkäufernummer** vom Etikett ein und grenze dann über Bezeichnung, Größe und Preis den richtigen Artikel ein. Das geht auch offline, wenn die Artikelliste auf dem Gerät geladen ist. Hilft nichts davon, wende dich an den Basar-Administrator.',
     keywords: ['scanner', 'funktioniert nicht', 'kamera', 'fehler', 'problem', 'geht nicht', 'berechtigung', 'kein bild'],
     roles: ['cashier', 'employee'],
     category: 'Kasse',
@@ -347,7 +349,7 @@ export const faqData: FaqItem[] = [
     id: 'general-registrierung-verkaeufer',
     question: 'Wie registriere ich mich als Verkäufer?',
     answer:
-      'Gehe zur **Login-Seite** und klicke auf den Registrierungslink für Verkäufer. Fülle aus:\n\n– E-Mail-Adresse\n– Vorname & Nachname\n– AGB akzeptieren (Pflicht)\n\nNach Absenden bekommst du deine **Verkäufernummer** sofort angezeigt und eine Bestätigungs-E-Mail.',
+      'Gehe zur **Startseite** und klicke unter **"Neu hier?"** auf **"Verkäufer Registrierung (A)"**. Fülle aus:\n\n– E-Mail-Adresse\n– Vorname & Nachname\n– AGB akzeptieren (Pflicht)\n\nNach Absenden bekommst du deine **Verkäufernummer** sofort angezeigt. Per E-Mail kommen die Nummer und deine **Login-Daten** (Passwort wird zugeschickt).',
     keywords: ['registrieren', 'registrierung', 'verkäufer', 'neu', 'konto', 'anmeldung', 'account'],
     roles: ['seller', 'employee', 'cashier'],
     category: 'Konto & Login',
@@ -357,7 +359,7 @@ export const faqData: FaqItem[] = [
     id: 'general-registrierung-mitarbeiter',
     question: 'Wie registriere ich mich als Mitarbeiter?',
     answer:
-      'Gehe zur **Login-Seite** und wähle den Registrierungslink für Mitarbeiter. Du brauchst:\n\n– E-Mail-Adresse\n– Vorname & Nachname\n– AGB akzeptieren\n\nNach Registrierung erhältst du deine **Login-Daten per E-Mail** (Passwort wird zugeschickt).\n\n**Du hast schon ein Konto als Verkäufer?** Dann registriere dich nicht noch einmal – mit derselben E-Mail-Adresse geht das gar nicht. Du stellst deine Rolle im Verkäuferbereich unter **"Meine Rolle"** selbst um.',
+      'Gehe zur **Startseite** und klicke unter **"Neu hier?"** auf **"Mitarbeiter registrieren (B)"**. Du brauchst:\n\n– E-Mail-Adresse\n– Vorname & Nachname\n– AGB akzeptieren\n\nNach Registrierung erhältst du deine **Login-Daten per E-Mail** (Passwort wird zugeschickt).\n\n**Du hast schon ein Konto als Verkäufer?** Dann registriere dich nicht noch einmal – mit derselben E-Mail-Adresse geht das gar nicht. Du stellst deine Rolle im Verkäuferbereich unter **"Meine Rolle"** selbst um.',
     keywords: ['registrieren', 'mitarbeiter', 'helfer', 'neu', 'konto', 'anmeldung'],
     roles: ['seller', 'employee', 'cashier'],
     category: 'Konto & Login',
@@ -387,7 +389,7 @@ export const faqData: FaqItem[] = [
     id: 'general-passwort-aendern',
     question: 'Wie ändere ich mein Passwort (eingeloggt)?',
     answer:
-      'Gehe auf deine **Startseite** (Verkäufer-Bereich oder Mitarbeiter-Bereich) → scrolle zum Abschnitt **"Sicherheit"** → klicke auf **"Passwort ändern"** (blauer Button).\n\nGib dein neues Passwort zweimal ein (mindestens **6 Zeichen**) → **"Passwort ändern"** bestätigen.',
+      `Gehe in den **Verkäuferbereich** (Link oben in der Kopfzeile, auch für Mitarbeiter) → scrolle zum Abschnitt **"Sicherheit"** → klicke auf **"Passwort ändern"** (blauer Button).\n\nGib dein neues Passwort zweimal ein (mindestens **${MIN_PASSWORD_LENGTH} Zeichen**) → **"Passwort ändern"** bestätigen.`,
     keywords: ['passwort', 'ändern', 'sicherheit', 'neu', 'kennwort', 'eingeloggt', 'modal'],
     roles: ['seller', 'employee', 'cashier'],
     category: 'Konto & Login',
@@ -397,7 +399,7 @@ export const faqData: FaqItem[] = [
     id: 'general-passwort-vergessen',
     question: 'Ich habe mein Passwort vergessen – was tun?',
     answer:
-      'Auf der **Login-Seite** gibt es den Link **"Passwort vergessen?"** (rechts, blau).\n\nKlicke darauf → E-Mail-Adresse eingeben → **"Reset-Link senden"** klicken.\n\nDu bekommst dann einen **Link per E-Mail**. Klicke ihn an, gib ein neues Passwort ein (mind. 6 Zeichen) und bestätige es. Danach automatische Weiterleitung zum Login.',
+      `Auf der **Login-Seite** gibt es den Link **"Passwort vergessen?"** (rechts, blau).\n\nKlicke darauf → E-Mail-Adresse eingeben → **"Reset-Link senden"** klicken.\n\nDu bekommst dann einen **Link per E-Mail**. Klicke ihn an, gib ein neues Passwort ein (mind. ${MIN_PASSWORD_LENGTH} Zeichen) und bestätige es. Danach automatische Weiterleitung zum Login.`,
     keywords: ['vergessen', 'reset', 'zurücksetzen', 'link', 'email', 'passwort vergessen', 'resetten'],
     roles: ['seller', 'employee', 'cashier'],
     category: 'Konto & Login',

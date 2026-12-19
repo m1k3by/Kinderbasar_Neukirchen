@@ -7,6 +7,17 @@ import crypto from 'crypto';
 import { getAuth } from '../../lib/apiAuth';
 import { normalizeEmail } from '../../lib/auth';
 import { deliverMail } from '../../lib/mailQueue';
+import { escapeHtml } from '../../lib/escapeHtml';
+import { getClientIp } from '../../lib/clientIp';
+
+// Falsche Typen enden als leeres Pflichtfeld (400) statt als Ausnahme.
+function stringField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+// Der Name landet im QR-Code des Verkäufers und in Mails vom eigenen Absender: ohne Grenze
+// trägt er beliebig langen fremden Text dorthin.
+const MAX_NAME_LENGTH = 60;
 
 // Legt die Zählerzeile an, falls sie fehlt. Der Startwert ist beliebig: runAllocate()
 // berechnet ihn bei jedem Aufruf ohnehin neu aus der tatsächlichen Belegung. Idempotent
@@ -82,27 +93,46 @@ async function allocateSellerId(): Promise<number | null> {
     }
   }
 
-  if (!rows || rows.length === 0) return null;
+  if (rows.length === 0) return null;
   const allocated = Number(rows[0].allocated);
   return allocated <= 9999 ? allocated : null;
 }
 
 export async function POST(request: NextRequest) {
-  const ip = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
+  const ip = getClientIp(request);
   const userAgent = request.headers.get('user-agent') || 'unknown';
   let email: string | undefined;
 
   try {
-    const body = await request.json();
-    const { email: emailInput, firstName: firstNameInput, lastName: lastNameInput, isEmployee: isEmployeeInput } = body;
+    // Check if request is from admin (skip validations)
+    const auth = await getAuth();
+    const isAdmin = auth?.role === 'admin';
+
+    // Rate limiting: per-email (the identity that actually matters for abuse) rather than
+    // per-IP – at a bazaar hall or in a family, everyone shares one NAT IP, so a strict
+    // per-IP limit locks out legitimate co-located users. A much higher per-IP limit is kept
+    // as a coarse guard against a single source hammering the endpoint. Skipped for admin.
+    // Das IP-Limit läuft vor dem Parsen, damit auch kaputte Bodys mitzählen; das E-Mail-Limit
+    // braucht die Adresse aus dem Body und läuft deshalb danach.
+    if (!isAdmin && !(await rateLimit(`register:ip:${ip}`, { maxRequests: 50, windowMs: 15 * 60 * 1000 }))) {
+      console.log('[REGISTER] Rate limit exceeded:', { ip, ipAllowed: false });
+      return NextResponse.json(
+        { error: 'Zu viele Registrierungsversuche. Bitte versuchen Sie es später erneut.' },
+        { status: 429 }
+      );
+    }
+
+    // Kaputtes JSON oder falsche Typen enden als leere Pflichtfelder (400 unten) statt als
+    // Ausnahme: console.error schreibt je Aufruf eine ErrorLog-Zeile.
+    const body = await request.json().catch(() => null);
     // Trimmen vor jeder Prüfung: sonst wird " " als ausgefülltes Pflichtfeld gewertet und
     // landet als Name im QR-Code/auf den Etiketten.
-    email = normalizeEmail(emailInput);
-    const firstName = String(firstNameInput ?? '').trim();
-    const lastName = String(lastNameInput ?? '').trim();
+    email = normalizeEmail(body?.email);
+    const firstName = stringField(body?.firstName);
+    const lastName = stringField(body?.lastName);
     // Strict boolean coercion – nothing else in the body may influence privileges
     // (isCashier in particular is never settable through registration).
-    const isEmployee = isEmployeeInput === true;
+    const isEmployee = body?.isEmployee === true;
 
     console.log('[REGISTER] Attempt:', {
       email: email ? email.substring(0, 3) + '***' : 'undefined',
@@ -114,29 +144,12 @@ export async function POST(request: NextRequest) {
       timestamp: new Date().toISOString()
     });
 
-    // Check if request is from admin (skip validations)
-    const auth = await getAuth();
-    const isAdmin = auth?.role === 'admin';
-
-    // Rate limiting: per-email (the identity that actually matters for abuse) rather than
-    // per-IP – at a bazaar hall or in a family, everyone shares one NAT IP, so a strict
-    // per-IP limit locks out legitimate co-located users. A much higher per-IP limit is kept
-    // as a coarse guard against a single source hammering the endpoint. Skipped for admin.
-    if (!isAdmin) {
-      const emailKey = `register:email:${email}`;
-      const ipKey = `register:ip:${ip}`;
-      const [emailAllowed, ipAllowed] = await Promise.all([
-        rateLimit(emailKey, { maxRequests: 5, windowMs: 15 * 60 * 1000 }),
-        rateLimit(ipKey, { maxRequests: 50, windowMs: 15 * 60 * 1000 }),
-      ]);
-
-      if (!emailAllowed || !ipAllowed) {
-        console.log('[REGISTER] Rate limit exceeded:', { email: email?.substring(0, 3) + '***', ip, emailAllowed, ipAllowed });
-        return NextResponse.json(
-          { error: 'Zu viele Registrierungsversuche. Bitte versuchen Sie es später erneut.' },
-          { status: 429 }
-        );
-      }
+    if (!isAdmin && !(await rateLimit(`register:email:${email}`, { maxRequests: 5, windowMs: 15 * 60 * 1000 }))) {
+      console.log('[REGISTER] Rate limit exceeded:', { email: email?.substring(0, 3) + '***', ip, emailAllowed: false });
+      return NextResponse.json(
+        { error: 'Zu viele Registrierungsversuche. Bitte versuchen Sie es später erneut.' },
+        { status: 429 }
+      );
     }
 
     // Validate required fields
@@ -149,6 +162,13 @@ export async function POST(request: NextRequest) {
       });
       return NextResponse.json(
         { error: 'Fehlende Pflichtfelder: email, firstName, lastName' },
+        { status: 400 }
+      );
+    }
+
+    if (firstName.length > MAX_NAME_LENGTH || lastName.length > MAX_NAME_LENGTH) {
+      return NextResponse.json(
+        { error: `Vor- und Nachname dürfen höchstens ${MAX_NAME_LENGTH} Zeichen lang sein` },
         { status: 400 }
       );
     }
@@ -187,7 +207,6 @@ export async function POST(request: NextRequest) {
     const tempPassword = crypto.randomBytes(9).toString('base64url').slice(0, 12);
     const password = await bcrypt.hash(tempPassword, 10);
 
-    let seller: Awaited<ReturnType<typeof prisma.seller.create>> | undefined;
     let sellerId: number | null = null;
     // ponytail: nebenläufige Registrierungen berechnen dieselbe niedrigste freie Nummer und
     // kollidieren deshalb absichtlich – der P2002-Zweig unten vergibt dann die nächste. Deckt
@@ -215,7 +234,7 @@ export async function POST(request: NextRequest) {
       const barcode = await generateBarcode(qrData);
 
       try {
-        seller = await prisma.seller.create({
+        await prisma.seller.create({
           data: {
             sellerId,
             email,
@@ -244,23 +263,22 @@ export async function POST(request: NextRequest) {
             console.log('[REGISTER] sellerId collision, retrying', { sellerId, attempt, ip });
             continue;
           }
+          // Not thrown: the outer catch reads every P2002 as "e-mail already registered".
+          console.error('POST /api/register sellerId error:', createError, { sellerId, attempts: MAX_ATTEMPTS, ip });
+          return NextResponse.json(
+            { error: 'Gerade melden sich viele gleichzeitig an. Bitte in einer Minute erneut versuchen.' },
+            { status: 503 }
+          );
         }
         throw createError;
       }
-    }
-
-    if (!seller) {
-      return NextResponse.json(
-        { error: 'Registrierung fehlgeschlagen. Bitte versuchen Sie es später erneut.' },
-        { status: 500 }
-      );
     }
 
     try {
       const passwordSection = tempPassword
         ? `<div style="margin-top: 20px; padding: 15px; background-color: #fffbeb; border-left: 4px solid #f59e0b; border-radius: 4px;">
              <h3 style="margin: 0 0 10px 0; color: #92400e;">Ihr Login</h3>
-             <p style="margin: 0;">Benutzername: <strong>${email}</strong></p>
+             <p style="margin: 0;">Benutzername: <strong>${escapeHtml(email)}</strong></p>
              <p style="margin: 5px 0 0 0;">Passwort: <strong>${tempPassword}</strong></p>
              <p style="margin: 10px 0 0 0; font-size: 0.9em; color: #78350f;">Bitte ändern Sie Ihr Passwort nach dem ersten Login.</p>
            </div>`
@@ -281,8 +299,9 @@ export async function POST(request: NextRequest) {
       // unavailable SMTP server used to block the request (and QR/barcode generation,
       // bcrypt, and now-atomic id allocation still make this endpoint hot enough that adding
       // a synchronous SMTP round trip on top is what actually risked Vercel timeouts under
-      // load). A separate processor (app/api/admin/mail-queue/route.ts) drains PENDING rows
-      // with retry/backoff; failures land in status=FAILED with lastError instead of being
+      // load). after() below sends it right after the response; the daily cron
+      // (app/api/cron/mail-queue/route.ts) retries what is still PENDING. After
+      // MAIL_QUEUE_MAX_ATTEMPTS a row lands in status=FAILED with lastError instead of being
       // silently swallowed.
       const queued = await prisma.mailQueue.create({
         data: {
@@ -298,19 +317,14 @@ export async function POST(request: NextRequest) {
       // 36 Mails blieben liegen. Ein Scheduler ist damit nicht mehr die einzige Hoffnung.
       after(() => deliverMail(queued.id));
     } catch (emailError) {
-      console.error('[REGISTER] Failed to enqueue confirmation email:', {
-        sellerId,
-        email: email?.substring(0, 3) + '***',
-        error: emailError,
-        ip
-      });
+      console.error('POST /api/register mail error:', emailError, { sellerId, ip });
       // Don't return error to client, registration was successful
     }
 
     console.log('[REGISTER] Success:', { 
       sellerId, 
       email: email?.substring(0, 3) + '***',
-      isEmployee: !!isEmployee,
+      isEmployee,
       ip 
     });
 
@@ -321,13 +335,7 @@ export async function POST(request: NextRequest) {
     });
 
   } catch (error: any) {
-    console.error('[REGISTER] Exception:', { 
-      error: error.message,
-      code: error.code,
-      stack: error.stack?.substring(0, 200),
-      email: email?.substring(0, 3) + '***',
-      ip
-    });
+    console.error('POST /api/register error:', error, { email: email?.substring(0, 3) + '***', ip });
 
     if (error.code === 'P2002') {
       return NextResponse.json(

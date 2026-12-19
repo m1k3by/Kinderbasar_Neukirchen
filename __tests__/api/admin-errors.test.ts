@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { adminToken, sellerToken } from '../helpers/tokens';
 
 const cookiesGetMock = vi.hoisted(() => vi.fn());
@@ -140,6 +141,23 @@ describe('PATCH /api/admin/errors', () => {
   it('answers 500 on an unparsable body', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     expect((await PATCH(patchRequest('kein json'))).status).toBe(500);
+  });
+
+  // Zwei Admin-Tabs: der eine löscht die erledigten Einträge, der andere markiert danach einen
+  // davon. Das ist eine unbekannte Id, kein Serverfehler, und schreibt keine ErrorLog-Zeile.
+  it('unbekannte Id (P2025) → 404 ohne console.error', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.errorLog.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('No record was found for an update.', { code: 'P2025', clientVersion: 'test' })
+    );
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await PATCH(patchRequest({ id: 'err-gone', resolved: true }));
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'Eintrag nicht gefunden' });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 });
 

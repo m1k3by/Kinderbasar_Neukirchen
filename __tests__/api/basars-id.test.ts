@@ -37,7 +37,7 @@ function makePutRequest(body: object) {
   });
 }
 
-const fakeBasar = { id: 'basar-1', title: 'Basar 2025', status: 'DRAFT', eventDate: new Date(), description: null, location: null, maxSellers: 100, maxArticlesPerSeller: 50, commissionPercent: dec(20), entryFee: dec(0), _count: { basarSellers: 2, sales: 0 }, basarSellers: [] };
+const fakeBasar = { id: 'basar-1', title: 'Basar 2025', status: 'OPEN', eventDate: new Date(), description: null, location: null, maxSellers: 100, maxArticlesPerSeller: 50, commissionPercent: dec(20), entryFee: dec(0), _count: { basarSellers: 2 }, basarSellers: [] };
 
 describe('GET /api/basars/[id]', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -86,6 +86,39 @@ describe('GET /api/basars/[id]', () => {
     const json = await (await GET(makeGetRequest(), makeContext())).json();
 
     expect(json.myParticipation).toMatchObject({ isActive: false, viaOrga: false });
+  });
+
+  // Ein Entwurf trägt Termine, Gebühr und Provision, bevor sie feststehen. Für Nicht-Admins
+  // existiert er nicht: dieselbe Antwort wie eine unbekannte Id.
+  it('Verkäufer bekommt für einen Basar im Entwurf 404 wie für eine unbekannte Id', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.basar.findUnique.mockResolvedValue({ ...fakeBasar, status: 'DRAFT' });
+
+    const res = await GET(makeGetRequest(), makeContext());
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'Basar nicht gefunden' });
+  });
+
+  it('Admin bekommt einen Basar im Entwurf', async () => {
+    cookiesGetMock.mockReturnValue({ value: adminToken() });
+    prismaMock.basar.findUnique.mockResolvedValue({ ...fakeBasar, status: 'DRAFT' });
+
+    const res = await GET(makeGetRequest(), makeContext());
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).status).toBe('DRAFT');
+  });
+
+  it('zählt keine Verkäufe mit: kein Leser braucht _count.sales', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.basar.findUnique.mockResolvedValue(fakeBasar);
+
+    await GET(makeGetRequest(), makeContext());
+
+    expect(prismaMock.basar.findUnique.mock.calls[0][0].include._count).toEqual({
+      select: { basarSellers: { where: { isActive: true } } },
+    });
   });
 
   it('returns 500 on DB error', async () => {

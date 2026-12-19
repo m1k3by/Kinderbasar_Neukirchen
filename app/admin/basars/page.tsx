@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Header from '../../components/Header';
 import { getNavLinks, basarsAdminActiveKey, type NavUser } from '../../lib/navLinks';
+import { fmt, fmtPercent } from '../../lib/money';
 import BasarFormFields, { EMPTY_BASAR_FORM, type BasarFormState } from './BasarFormFields';
 import { NEXT_STATUS, PREVIOUS_STATUS, STATUS_LABELS, transitionConfirmText, type BasarStatusValue } from '../../lib/basarStatus';
 
@@ -41,7 +42,7 @@ export default function AdminBasarsPage() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
   const [form, setForm] = useState<BasarFormState>(EMPTY_BASAR_FORM);
   // Nur im Anlegen-Dialog, nicht im gemeinsamen BasarFormFields: ein Testbasar wird nur beim
   // Anlegen festgelegt, nachträglich ist das Feld gesperrt (app/lib/basarPayload.ts).
@@ -89,18 +90,18 @@ export default function AdminBasarsPage() {
         body: JSON.stringify({ ...form, isTest: createAsTest }),
       });
       if (res.ok) {
-        setMessage('Basar erfolgreich angelegt');
+        setMessage({ text: 'Basar erfolgreich angelegt', kind: 'success' });
         setShowForm(false);
         setForm(EMPTY_BASAR_FORM);
         setCreateAsTest(false);
         loadBasars();
       } else {
         const data = await res.json();
-        setMessage(data.error || 'Fehler beim Anlegen');
+        setMessage({ text: data.error || 'Fehler beim Anlegen', kind: 'error' });
       }
     } finally {
       setSaving(false);
-      setTimeout(() => setMessage(''), 4000);
+      setTimeout(() => setMessage(null), 4000);
     }
   }
 
@@ -117,8 +118,8 @@ export default function AdminBasarsPage() {
     if (res.ok) loadBasars();
     else {
       const data = await res.json();
-      setMessage(data.error || 'Fehler');
-      setTimeout(() => setMessage(''), 4000);
+      setMessage({ text: data.error || 'Fehler', kind: 'error' });
+      setTimeout(() => setMessage(null), 4000);
     }
   }
 
@@ -130,13 +131,13 @@ export default function AdminBasarsPage() {
       body: JSON.stringify({ archived: true }),
     });
     if (res.ok) {
-      setMessage(`"${basar.title}" wurde archiviert`);
+      setMessage({ text: `"${basar.title}" wurde archiviert`, kind: 'success' });
       loadBasars();
     } else {
       const data = await res.json();
-      setMessage(data.error || 'Fehler');
+      setMessage({ text: data.error || 'Fehler', kind: 'error' });
     }
-    setTimeout(() => setMessage(''), 4000);
+    setTimeout(() => setMessage(null), 4000);
   }
 
   return (
@@ -156,8 +157,8 @@ export default function AdminBasarsPage() {
         </div>
 
         {message && (
-          <div className={`mb-4 px-4 py-3 rounded-lg font-medium ${message.includes('erfolgreich') ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-            {message}
+          <div className={`mb-4 px-4 py-3 rounded-lg font-medium ${message.kind === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+            {message.text}
           </div>
         )}
 
@@ -213,7 +214,7 @@ export default function AdminBasarsPage() {
                       {basar.location && ` · ${basar.location}`}
                     </p>
                     <p className="text-sm text-gray-500 mt-0.5">
-                      {basar._count.basarSellers} Verkäufer · Max. {basar.maxArticlesPerSeller} Artikel{basar.maxArticlesPerEmployee != null && basar.maxArticlesPerEmployee !== basar.maxArticlesPerSeller ? ` (Mitarbeiter ${basar.maxArticlesPerEmployee})` : ''} · {basar.commissionPercent}% Provision · {Number(basar.entryFee).toFixed(2)} € Gebühr
+                      {basar._count.basarSellers} Verkäufer · Max. {basar.maxArticlesPerSeller} Artikel{basar.maxArticlesPerEmployee != null && basar.maxArticlesPerEmployee !== basar.maxArticlesPerSeller ? ` (Mitarbeiter ${basar.maxArticlesPerEmployee})` : ''} · {fmtPercent(Number(basar.commissionPercent))} Provision · {fmt(Number(basar.entryFee))} Gebühr
                     </p>
                   </div>
                   {/* flex-1 nur auf dem Handy: dort teilen sich die Buttons die volle Breite

@@ -191,7 +191,7 @@ if (lines.length > 3) shown[2] = shown[2].replace(/.{1}$/, '…');
 
 ## 7. QR-Codes als Vektor
 
-Statt des PNG aus [`/api/articles/[qrCode]/qr`](../app/api/articles/[qrCode]/qr/route.ts) wird die Modulmatrix direkt gezeichnet:
+Kein eingebettetes PNG: die Modulmatrix wird direkt gezeichnet.
 
 ```ts
 import QRCode from 'qrcode';

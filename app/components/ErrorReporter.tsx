@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { reportedRoute } from '../lib/clientErrorRoute';
 
 /**
  * Meldet Fehler aus dem Browser des Nutzers an /api/errors, damit sie unter /admin/logs
@@ -50,7 +51,7 @@ export function reportClientError(message: string, stack?: string | null): void 
     body: JSON.stringify({
       message,
       stack: stack ?? null,
-      route: typeof window !== 'undefined' ? window.location.pathname : null,
+      route: typeof window !== 'undefined' ? reportedRoute(window.location.pathname) : null,
     }),
     // Die Seite ist gerade kaputt und wird womöglich sofort neu geladen; ohne keepalive
     // bricht der Browser die Meldung dabei ab.

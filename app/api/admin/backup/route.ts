@@ -22,6 +22,8 @@ export async function GET() {
   const authResult = await requireAdmin();
   if (authResult.response) return authResult.response;
 
+  console.log('[BACKUP] Download started');
+
   const encoder = new TextEncoder();
   const chunks = backupChunks();
 

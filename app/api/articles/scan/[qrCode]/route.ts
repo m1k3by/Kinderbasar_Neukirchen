@@ -2,6 +2,7 @@
 import { prisma } from '../../../../lib/prisma';
 import { requireCashier } from '../../../../lib/apiAuth';
 import { requireBasarAccess, visibleBasarWhere } from '../../../../lib/basarAccess';
+import { isParticipating } from '../../../../lib/participation';
 
 // GET /api/articles/scan/:qrCode?basarId=… – returns article info for the kasse scanner
 export async function GET(
@@ -38,7 +39,7 @@ export async function GET(
       include: {
         basarSeller: {
           include: {
-            seller: { select: { firstName: true, lastName: true, sellerId: true } },
+            seller: { select: { firstName: true, lastName: true, sellerId: true, isOrga: true } },
             basar: { select: { id: true, title: true, status: true } },
           },
         },
@@ -49,6 +50,13 @@ export async function GET(
 
     if (article.status === 'SOLD') {
       return NextResponse.json({ error: 'Artikel bereits verkauft', article }, { status: 409 });
+    }
+
+    if (!isParticipating(article.basarSeller.seller, article.basarSeller)) {
+      return NextResponse.json(
+        { error: `Verkäufer ${article.basarSeller.sellerId} ist für diesen Basar nicht angemeldet` },
+        { status: 409 }
+      );
     }
 
     return NextResponse.json({

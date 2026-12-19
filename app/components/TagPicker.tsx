@@ -73,7 +73,7 @@ export default function TagPicker({
           type="button"
           onClick={addDraft}
           disabled={!draft.trim()}
-          className="px-3.5 py-2 bg-gray-900 hover:bg-gray-800 text-white! text-sm font-semibold rounded-xl disabled:opacity-30"
+          className="px-3.5 py-2 bg-gray-900 hover:bg-gray-800 text-white text-sm font-semibold rounded-xl disabled:opacity-30"
         >
           + Tag
         </button>

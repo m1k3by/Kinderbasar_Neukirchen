@@ -88,8 +88,10 @@ export async function GET(request: Request) {
 
     let nextCursor: number | null = null;
     if (rows.length > limit) {
-      const next = rows.pop();
-      nextCursor = next!.sellerId;
+      // Die Zusatzzeile zeigt nur, dass es weitergeht. Der Cursor ist die letzte gelieferte
+      // Zeile: die nächste Seite beginnt mit `skip: 1` dahinter.
+      rows.pop();
+      nextCursor = rows[rows.length - 1].sellerId;
     }
 
     // Flatten basarSellers[0] into a single field so the client doesn't need to
@@ -113,7 +115,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ sellers, nextCursor });
   } catch (error: any) {
-    console.error('Error fetching sellers:', error);
+    console.error('GET /api/sellers error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Verkäufer' },
       { status: 500 }

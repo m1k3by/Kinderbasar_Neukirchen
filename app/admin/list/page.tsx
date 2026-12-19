@@ -86,6 +86,12 @@ export default function AdminListPage() {
   const [showResetConfirm1, setShowResetConfirm1] = useState(false);
   const [showResetConfirm2, setShowResetConfirm2] = useState(false);
   const [resetPasswordSellerId, setResetPasswordSellerId] = useState<number | null>(null);
+  // Bestätigen-Knöpfe sperren, solange die Anfrage läuft: ein Doppelklick sendete sonst zweimal.
+  const [resetPasswordLoading, setResetPasswordLoading] = useState(false);
+  const [deleteUserLoading, setDeleteUserLoading] = useState(false);
+  const [globalResetLoading, setGlobalResetLoading] = useState(false);
+  // QR-Code als Bild im Dialog: eine data:-URL im neuen Tab blockieren Chrome und Safari.
+  const [qrDialog, setQrDialog] = useState<{ sellerId: number; imageDataUrl: string } | null>(null);
   const [deactivateSeller, setDeactivateSeller] = useState<Seller | null>(null);
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
   const [newUserData, setNewUserData] = useState({
@@ -147,7 +153,7 @@ export default function AdminListPage() {
       const res = await fetch(`/api/sellers/${sellerId}/qr`);
       if (res.ok) {
         const data = await res.json();
-        window.open(data.qrCode, '_blank');
+        setQrDialog({ sellerId, imageDataUrl: data.qrCode });
       } else {
         setMessage('Fehler beim Laden des QR-Codes');
         setTimeout(() => setMessage(''), 3000);
@@ -285,12 +291,13 @@ export default function AdminListPage() {
     return 'bg-gray-100 text-gray-500';
   }
 
-  async function toggleEmployeeStatus(sellerId: number) {
+  // Die Toggle-Routen bekommen den Zielwert, nicht "umschalten": ein Doppelklick setzt ihn zweimal.
+  async function setEmployeeStatus(sellerId: number, value: boolean) {
     try {
       const res = await fetch('/api/admin/toggle-employee-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId }),
+        body: JSON.stringify({ sellerId, value }),
       });
 
       if (res.ok) {
@@ -310,12 +317,12 @@ export default function AdminListPage() {
     }
   }
 
-  async function toggleCashierStatus(sellerId: number) {
+  async function setCashierStatus(sellerId: number, value: boolean) {
     try {
       const res = await fetch('/api/admin/toggle-cashier-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId }),
+        body: JSON.stringify({ sellerId, value }),
       });
 
       if (res.ok) {
@@ -335,12 +342,12 @@ export default function AdminListPage() {
     }
   }
 
-  async function toggleOrgaStatus(sellerId: number) {
+  async function setOrgaStatus(sellerId: number, value: boolean) {
     try {
       const res = await fetch('/api/admin/toggle-orga-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId }),
+        body: JSON.stringify({ sellerId, value }),
       });
       const data = await res.json();
       if (res.ok) {
@@ -375,7 +382,7 @@ export default function AdminListPage() {
     // Optimistic update — Button reagiert sofort, kein Reload der ganzen Liste.
     setSellers(prev => prev.map(s =>
       s.sellerId === seller.sellerId
-        ? { ...s, participation: { isActive: nextActive, activatedAt: previous?.activatedAt ?? null } }
+        ? { ...s, participation: { ...previous, isActive: nextActive, activatedAt: previous?.activatedAt ?? null } }
         : s
     ));
 
@@ -406,6 +413,7 @@ export default function AdminListPage() {
   async function resetPassword(sellerId: number | null = resetPasswordSellerId) {
     if (!sellerId) return;
 
+    setResetPasswordLoading(true);
     try {
       const res = await fetch('/api/admin/reset-password', {
         method: 'POST',
@@ -427,12 +435,14 @@ export default function AdminListPage() {
       setMessage('Fehler beim Zurücksetzen des Passworts');
       setTimeout(() => setMessage(''), 5000);
     } finally {
+      setResetPasswordLoading(false);
       setResetPasswordSellerId(null);
     }
   }
 
   async function handleGlobalReset() {
     if (!selectedBasarId) return;
+    setGlobalResetLoading(true);
     try {
       const res = await fetch(`/api/basars/${selectedBasarId}/participation/reset`, {
         method: 'POST',
@@ -451,6 +461,8 @@ export default function AdminListPage() {
     } catch (err) {
       setMessage('Ein Fehler ist aufgetreten.');
       setTimeout(() => setMessage(''), 5000);
+    } finally {
+      setGlobalResetLoading(false);
     }
   }
 
@@ -495,6 +507,7 @@ export default function AdminListPage() {
   async function deleteUser(sellerId: number | null = deleteUserId) {
     if (!sellerId) return;
 
+    setDeleteUserLoading(true);
     try {
       const res = await fetch('/api/admin/delete-user', {
         method: 'POST',
@@ -517,6 +530,7 @@ export default function AdminListPage() {
       setMessage('Fehler beim Löschen des Benutzers');
       setTimeout(() => setMessage(''), 5000);
     } finally {
+      setDeleteUserLoading(false);
       setDeleteUserId(null);
     }
   }
@@ -643,7 +657,7 @@ export default function AdminListPage() {
         {/* Confirmation Modal 1 */}
         {showResetConfirm1 && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-4">Wirklich?</h3>
               <p className="mb-6">
                 Möchten Sie wirklich die Teilnahme aller Verkäufer für{' '}
@@ -673,7 +687,7 @@ export default function AdminListPage() {
         {/* Confirmation Modal 2 */}
         {showResetConfirm2 && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full border-4 border-red-500">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full border-4 border-red-500">
               <h3 className="text-xl font-bold mb-4 text-red-600">Wirklich wirklich?</h3>
               <p className="mb-6 font-bold text-gray-800">Dies kann nicht rückgängig gemacht werden!</p>
               <div className="flex justify-end gap-4">
@@ -685,9 +699,10 @@ export default function AdminListPage() {
                 </button>
                 <button
                   onClick={handleGlobalReset}
-                  className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 font-bold"
+                  className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 font-bold disabled:bg-gray-400"
+                  disabled={globalResetLoading}
                 >
-                  JA, ALLES ZURÜCKSETZEN
+                  {globalResetLoading ? 'Wird zurückgesetzt...' : 'JA, ALLES ZURÜCKSETZEN'}
                 </button>
               </div>
             </div>
@@ -697,9 +712,9 @@ export default function AdminListPage() {
         {/* Password Reset Confirmation Modal */}
         {resetPasswordSellerId && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-4 text-gray-800">Passwort zurücksetzen?</h3>
-              <p className="mb-6 text-gray-800">Das neue Passwort wird per E-Mail gesendet.</p>
+              <p className="mb-6 text-gray-800">Der Nutzer erhält per E-Mail einen Link (1 Stunde gültig), um ein neues Passwort zu setzen. Das bisherige Passwort gilt bis dahin weiter.</p>
               <div className="flex justify-end gap-4">
                 <button
                   onClick={() => setResetPasswordSellerId(null)}
@@ -709,9 +724,10 @@ export default function AdminListPage() {
                 </button>
                 <button
                   onClick={() => resetPassword()}
-                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:bg-gray-400"
+                  disabled={resetPasswordLoading}
                 >
-                  Ja, zurücksetzen
+                  {resetPasswordLoading ? 'Wird gesendet...' : 'Ja, zurücksetzen'}
                 </button>
               </div>
             </div>
@@ -720,7 +736,7 @@ export default function AdminListPage() {
 
         {deactivateSeller && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-2 text-red-600">Teilnahme deaktivieren?</h3>
               <p className="mb-4 text-gray-800">
                 {deactivateSeller.firstName} {deactivateSeller.lastName} (Nr. {deactivateSeller.sellerId}) wird von diesem Basar abgemeldet.
@@ -750,9 +766,9 @@ export default function AdminListPage() {
         {/* Delete User Confirmation Modal */}
         {deleteUserId && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-4 text-red-600">Benutzer löschen?</h3>
-              <p className="mb-6 text-gray-800">Möchten Sie diesen Benutzer wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden!</p>
+              <p className="mb-6 text-gray-800">Möchten Sie diesen Benutzer wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden! Konten mit Basar-Teilnahmen, Archiv-Artikeln, Kassenbuchungen, Stornos oder Kuchen lehnt der Server ab.</p>
               <div className="flex justify-end gap-4">
                 <button
                   onClick={() => setDeleteUserId(null)}
@@ -762,11 +778,28 @@ export default function AdminListPage() {
                 </button>
                 <button
                   onClick={() => deleteUser()}
-                  className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700"
+                  className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:bg-gray-400"
+                  disabled={deleteUserLoading}
                 >
-                  Ja, löschen
+                  {deleteUserLoading ? 'Wird gelöscht...' : 'Ja, löschen'}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {qrDialog && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={() => setQrDialog(null)}>
+            <div role="dialog" aria-modal="true" className="bg-white p-6 rounded-lg shadow-xl max-w-sm w-full text-center" onClick={e => e.stopPropagation()}>
+              <h3 className="text-xl font-bold mb-4 text-gray-800">QR-Code Nr. {qrDialog.sellerId}</h3>
+              {/* eslint-disable-next-line @next/next/no-img-element -- data-URL aus der API: next/image optimiert sie nicht */}
+              <img src={qrDialog.imageDataUrl} alt={`QR-Code von Verkäufer ${qrDialog.sellerId}`} className="mx-auto w-64 h-64" />
+              <button
+                onClick={() => setQrDialog(null)}
+                className="mt-4 px-4 py-2 text-gray-600 hover:bg-gray-100 rounded"
+              >
+                Schließen
+              </button>
             </div>
           </div>
         )}
@@ -774,13 +807,14 @@ export default function AdminListPage() {
         {/* Edit User Modal */}
         {showEditUserModal && editUserData && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-4">Benutzer bearbeiten (#{editUserData.sellerId})</h3>
               
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">E-Mail</label>
+                  <label htmlFor="edit-email" className="block text-sm font-medium text-gray-700 mb-1">E-Mail</label>
                   <input
+                    id="edit-email"
                     type="email"
                     value={editUserData.email}
                     onChange={(e) => setEditUserData({ ...editUserData, email: e.target.value })}
@@ -789,8 +823,9 @@ export default function AdminListPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Vorname</label>
+                  <label htmlFor="edit-firstName" className="block text-sm font-medium text-gray-700 mb-1">Vorname</label>
                   <input
+                    id="edit-firstName"
                     type="text"
                     value={editUserData.firstName}
                     onChange={(e) => setEditUserData({ ...editUserData, firstName: e.target.value })}
@@ -799,8 +834,9 @@ export default function AdminListPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Nachname</label>
+                  <label htmlFor="edit-lastName" className="block text-sm font-medium text-gray-700 mb-1">Nachname</label>
                   <input
+                    id="edit-lastName"
                     type="text"
                     value={editUserData.lastName}
                     onChange={(e) => setEditUserData({ ...editUserData, lastName: e.target.value })}
@@ -848,15 +884,16 @@ export default function AdminListPage() {
         {/* Create User Modal */}
         {showCreateUserModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+            <div role="dialog" aria-modal="true" className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
               <h3 className="text-xl font-bold mb-4 text-gray-800">Neuer User anlegen</h3>
               
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="new-email" className="block text-sm font-medium text-gray-700 mb-1">
                     E-Mail *
                   </label>
                   <input
+                    id="new-email"
                     type="email"
                     value={newUserData.email}
                     onChange={(e) => setNewUserData({ ...newUserData, email: e.target.value })}
@@ -867,10 +904,11 @@ export default function AdminListPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="new-firstName" className="block text-sm font-medium text-gray-700 mb-1">
                     Vorname *
                   </label>
                   <input
+                    id="new-firstName"
                     type="text"
                     value={newUserData.firstName}
                     onChange={(e) => setNewUserData({ ...newUserData, firstName: e.target.value })}
@@ -881,10 +919,11 @@ export default function AdminListPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="new-lastName" className="block text-sm font-medium text-gray-700 mb-1">
                     Nachname *
                   </label>
                   <input
+                    id="new-lastName"
                     type="text"
                     value={newUserData.lastName}
                     onChange={(e) => setNewUserData({ ...newUserData, lastName: e.target.value })}
@@ -895,10 +934,11 @@ export default function AdminListPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="new-role" className="block text-sm font-medium text-gray-700 mb-1">
                     Rolle *
                   </label>
                   <select
+                    id="new-role"
                     value={newUserData.isEmployee ? 'employee' : 'seller'}
                     onChange={(e) => setNewUserData({ ...newUserData, isEmployee: e.target.value === 'employee' })}
                     className="w-full p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800"
@@ -937,8 +977,9 @@ export default function AdminListPage() {
             auf ein Handy nicht und schieben die Zeile über den rechten Rand. */}
         <div className="mb-6 flex flex-wrap items-end gap-4">
           <div className="w-full sm:w-auto min-w-0">
-            <label className="block text-sm font-medium text-gray-700 mb-2">Rolle</label>
+            <label htmlFor="filter-role" className="block text-sm font-medium text-gray-700 mb-2">Rolle</label>
             <select
+              id="filter-role"
               value={filter}
               onChange={(e) => setFilter(e.target.value as any)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -950,8 +991,9 @@ export default function AdminListPage() {
           </div>
 
           <div className="w-full sm:w-auto min-w-0">
-            <label className="block text-sm font-medium text-gray-700 mb-2">Teilnahme</label>
+            <label htmlFor="filter-participation" className="block text-sm font-medium text-gray-700 mb-2">Teilnahme</label>
             <select
+              id="filter-participation"
               value={sellerStatusFilter}
               onChange={(e) => setSellerStatusFilter(e.target.value as any)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -963,8 +1005,9 @@ export default function AdminListPage() {
           </div>
 
           <div className="w-full sm:w-auto min-w-0">
-            <label className="block text-sm font-medium text-gray-700 mb-2">Aktiv (MA in eine Liste eingetragen?)</label>
+            <label htmlFor="filter-active" className="block text-sm font-medium text-gray-700 mb-2">Aktiv (MA in eine Liste eingetragen?)</label>
             <select
+              id="filter-active"
               value={activeFilter}
               onChange={(e) => setActiveFilter(e.target.value as any)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -1131,7 +1174,7 @@ export default function AdminListPage() {
                             Edit
                           </button>
                           <button
-                            onClick={() => toggleEmployeeStatus(seller.sellerId)}
+                            onClick={() => setEmployeeStatus(seller.sellerId, !seller.isEmployee)}
                             className="px-2 py-1 bg-yellow-500 hover:bg-yellow-600 text-gray-800 rounded text-xs font-medium transition-colors"
                             title={seller.isEmployee ? 'Zu Verkäufer machen' : 'Zu Mitarbeiter machen'}
                           >
@@ -1155,7 +1198,7 @@ export default function AdminListPage() {
                               Schalter nicht, die Route weist das ebenfalls ab. */}
                           {seller.isEmployee && (
                             <button
-                              onClick={() => toggleOrgaStatus(seller.sellerId)}
+                              onClick={() => setOrgaStatus(seller.sellerId, !seller.isOrga)}
                               className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
                                 seller.isOrga
                                   ? 'bg-amber-500 hover:bg-amber-600 text-white'
@@ -1169,7 +1212,7 @@ export default function AdminListPage() {
                             </button>
                           )}
                           <button
-                            onClick={() => toggleCashierStatus(seller.sellerId)}
+                            onClick={() => setCashierStatus(seller.sellerId, !seller.isCashier)}
                             className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
                               seller.isCashier
                                 ? 'bg-purple-600 hover:bg-purple-700 text-white'

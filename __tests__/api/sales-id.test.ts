@@ -13,7 +13,7 @@ const saleUpdateMock = vi.hoisted(() => vi.fn());
 const settlementFindUniqueMock = vi.hoisted(() => vi.fn());
 const prismaMock = vi.hoisted(() => ({
   // requireCashier() liest isCashier aus der Datenbank, nicht aus dem Token (app/lib/apiAuth.ts).
-  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true }) },
+  seller: { findUnique: vi.fn().mockResolvedValue({ isCashier: true, createdAt: new Date('2026-01-01T00:00:00Z') }) },
   sale: {
     findUnique: vi.fn(),
     updateMany: saleUpdateMock,
@@ -135,7 +135,12 @@ describe('DELETE /api/sales/[id]', () => {
     const res = await DELETE(makeRequest(), makeContext());
 
     expect(res.status).toBe(409);
-    expect((await res.json()).error).toMatch(/Abrechnung/i);
+    // Der Weg aus der Sperre: Wiederöffnen löscht die Abrechnungen (PATCH /status, CLOSED →
+    // ACTIVE). "Neu erzeugen" allein legt sie nur wieder an.
+    const { error } = await res.json();
+    expect(error).toMatch(/Abrechnung/i);
+    expect(error).toMatch(/wieder öffnen/i);
+    expect(error).not.toMatch(/zuerst die Abrechnung neu erzeugen/i);
     expect(saleUpdateMock).not.toHaveBeenCalled();
     expect(articleUpdateMock).not.toHaveBeenCalled();
     expect(prismaMock.$transaction).not.toHaveBeenCalled();

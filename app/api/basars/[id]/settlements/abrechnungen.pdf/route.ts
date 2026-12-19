@@ -2,11 +2,11 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { requireAdmin } from '../../../../../lib/apiAuth';
 import {
+  buildSettlementPdfData,
   drawSettlementPage,
   newSettlementDoc,
   pdfResponse,
   slug,
-  type SettlementPdfArticle,
 } from '../../../../../lib/settlementPdf';
 
 // Sammelabrechnung: alle Verkäufer eines Basars in *einer* PDF-Datei, damit der Stapel in
@@ -67,7 +67,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: 'Für diesen Basar wurde noch keine Abrechnung erzeugt' }, { status: 409 });
     }
 
-    const commissionPercent = Number(basar.commissionPercent);
     const doc = newSettlementDoc();
     let drawn = 0;
 
@@ -98,27 +97,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         if (drawn > 0) doc.addPage();
         drawn++;
 
-        const articles: SettlementPdfArticle[] = bs.articles.map(a => ({
-          title: a.title,
-          sizeLabel: a.sizeLabel,
-          price: Number(a.price),
-          status: a.status,
-          soldAt: a.soldAt ? a.soldAt.toISOString() : null,
-        }));
-
-        drawSettlementPage(doc, {
-          basarTitle: basar.title,
-          // Persönlicher Satz, falls gesetzt – mit ihm rechnet POST /settlements.
-          commissionPercent: Number(bs.commissionOverride ?? commissionPercent),
-          sellerNr: bs.seller.sellerId,
-          sellerName: `${bs.seller.firstName} ${bs.seller.lastName}`,
-          generatedAt: bs.settlement.generatedAt.toISOString(),
-          grossRevenue: Number(bs.settlement.grossRevenue),
-          commissionAmount: Number(bs.settlement.commissionAmount),
-          entryFeeAmount: Number(bs.settlement.entryFeeAmount),
-          netPayout: Number(bs.settlement.netPayout),
-          articles,
-        });
+        drawSettlementPage(doc, buildSettlementPdfData(basar, bs, bs.settlement));
       }
     }
 

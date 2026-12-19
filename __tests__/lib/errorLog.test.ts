@@ -193,12 +193,91 @@ describe('recordError', () => {
     expect(prismaMock.errorLog.update).not.toHaveBeenCalled();
   });
 
+  // POST /api/errors steht offen. Zählte das Fenster über alle Quellen, verbrauchte ein
+  // anonymer Browserfehler den einzigen Alarm der Stunde, und ein echter Serverfehler danach
+  // bliebe stumm.
+  it('ein CLIENT-Alarm in der letzten Stunde unterdrückt keinen SERVER-Alarm', async () => {
+    process.env.ADMIN_ALERT_EMAIL = 'admin@example.de';
+    prismaMock.errorLog.count.mockImplementation(async ({ where }: { where: { source?: string } }) =>
+      where.source === 'SERVER' ? 0 : 1
+    );
+    const { mod } = await load();
+
+    await mod.recordError({ source: 'SERVER', message: 'kaputt' });
+
+    expect(prismaMock.errorLog.count).toHaveBeenCalledWith({
+      where: { source: 'SERVER', route: null, alerted: true, createdAt: { gte: expect.any(Date) } },
+    });
+    expect(prismaMock.mailQueue.create).toHaveBeenCalledTimes(1);
+    expect(prismaMock.mailQueue.create.mock.calls[0][0].data.html).toContain(
+      'Weitere Fehler an dieser Stelle lösen in der nächsten Stunde keine zusätzliche Mail aus.'
+    );
+  });
+
+  // Einen Fehlversuch am Admin-Login kann jeder auslösen. Zählte das Fenster über alle
+  // Serverfehler, hielte eine Anfrage pro Stunde jeden anderen Serveralarm stumm.
+  it('ein SERVER-Alarm an einer Stelle unterdrückt den Alarm an einer anderen Stelle nicht', async () => {
+    process.env.ADMIN_ALERT_EMAIL = 'admin@example.de';
+    prismaMock.errorLog.count.mockImplementation(async ({ where }: { where: { route?: string | null } }) =>
+      where.route === 'POST /api/login admin' ? 1 : 0
+    );
+    const { mod } = await load();
+
+    await mod.recordError({ source: 'SERVER', route: 'POST /api/login admin', message: 'Admin-Anmeldung mit falschem Passwort' });
+    expect(prismaMock.mailQueue.create).not.toHaveBeenCalled();
+
+    await mod.recordError({ source: 'SERVER', route: 'POST /api/basars/[id]/sales', message: 'kaputt' });
+    expect(prismaMock.mailQueue.create).toHaveBeenCalledTimes(1);
+  });
+
+  // Die Stelle einer Browsermeldung bestimmt der Melder: je Stelle gezählt, löste jede neue
+  // erfundene Stelle eine Mail aus.
+  it('CLIENT zählt je Quelle, nicht je Stelle', async () => {
+    process.env.ADMIN_ALERT_EMAIL = 'admin@example.de';
+    const { mod } = await load();
+
+    await mod.recordError({ source: 'CLIENT', route: '/erfunden-1', message: 'kaputt' });
+
+    expect(prismaMock.errorLog.count).toHaveBeenCalledWith({
+      where: { source: 'CLIENT', alerted: true, createdAt: { gte: expect.any(Date) } },
+    });
+  });
+
   it('logs without mailing when ADMIN_ALERT_EMAIL is not configured', async () => {
     const { mod } = await load();
     await mod.recordError({ source: 'SERVER', message: 'kaputt' });
 
     expect(prismaMock.errorLog.create).toHaveBeenCalled();
     expect(prismaMock.mailQueue.create).not.toHaveBeenCalled();
+  });
+
+  // Offene Routen erzeugen Fehlerzeilen. Ohne Obergrenze füllt eine Flut die Datenbank, an
+  // der auch die Kasse hängt.
+  it('schreibt je Quelle höchstens MAX_ROWS_PER_MINUTE Zeilen pro Minute und meldet den Rest nur im Log', async () => {
+    const { mod, original } = await load();
+
+    for (let i = 0; i <= mod.MAX_ROWS_PER_MINUTE; i++) {
+      await mod.recordError({ source: 'CLIENT', message: `kaputt ${i}` });
+    }
+
+    expect(prismaMock.errorLog.create).toHaveBeenCalledTimes(mod.MAX_ROWS_PER_MINUTE);
+    expect(original).toHaveBeenCalledWith(
+      `[ERRORLOG] Mehr als ${mod.MAX_ROWS_PER_MINUTE} Zeilen pro Minute aus CLIENT, Zeile verworfen:`,
+      `kaputt ${mod.MAX_ROWS_PER_MINUTE}`
+    );
+  });
+
+  it('eine CLIENT-Flut verbraucht die Obergrenze für SERVER-Zeilen nicht', async () => {
+    const { mod } = await load();
+    for (let i = 0; i <= mod.MAX_ROWS_PER_MINUTE; i++) {
+      await mod.recordError({ source: 'CLIENT', message: 'flut' });
+    }
+    prismaMock.errorLog.create.mockClear();
+
+    await mod.recordError({ source: 'SERVER', message: 'echter Fehler' });
+
+    expect(prismaMock.errorLog.create).toHaveBeenCalledTimes(1);
+    expect(prismaMock.errorLog.create.mock.calls[0][0].data).toMatchObject({ source: 'SERVER', message: 'echter Fehler' });
   });
 });
 

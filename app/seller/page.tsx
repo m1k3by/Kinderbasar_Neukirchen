@@ -6,8 +6,11 @@ import { useRouter } from 'next/navigation';
 import Header from '../components/Header';
 import { getNavLinks } from '../lib/navLinks';
 import { formatArticleLimit, maxArticlesFor } from '../lib/articleLimits';
+import { fmt, fmtPercent } from '../lib/money';
 import QRCode from 'qrcode';
 import { activationNotice, formatWindow } from '../lib/basarWindows';
+import { isDeregistrationLocked } from '../lib/basarStatus';
+import { findPasswordProblem, MIN_PASSWORD_LENGTH } from '../lib/password';
 
 interface Basar {
   id: string;
@@ -58,8 +61,6 @@ const CTA_LABELS: Record<string, string> = {
 // ponytail: ein Link für alle Basare per env; Feld am Basar, sobald Gruppen je Basar gebraucht werden
 const WHATSAPP_GROUP_URL = process.env.NEXT_PUBLIC_WHATSAPP_GROUP_URL;
 
-const fmt = (n: number) => n.toFixed(2).replace('.', ',');
-
 export default function SellerPage() {
   const router = useRouter();
   const [sellerId, setSellerId] = useState('');
@@ -70,6 +71,8 @@ export default function SellerPage() {
   const [loading, setLoading] = useState(true);
   const [basars, setBasars] = useState<Basar[]>([]);
   const [closedBasars, setClosedBasars] = useState<Basar[]>([]);
+  // Fehlgeschlagene Abfrage zeigt einen Fehler, nicht "keine Basare verfügbar".
+  const [basarsLoadFailed, setBasarsLoadFailed] = useState(false);
   const [togglingBasarId, setTogglingBasarId] = useState<string | null>(null);
   const [deactivateConfirm, setDeactivateConfirm] = useState<Basar | null>(null);
   const [activateConfirm, setActivateConfirm] = useState<Basar | null>(null);
@@ -134,9 +137,12 @@ export default function SellerPage() {
         // DRAFT ist für Verkäufer unsichtbar; CLOSED landet in "Vergangene Basare".
         setBasars(all.filter(b => b.status === 'OPEN' || b.status === 'ACTIVE'));
         setClosedBasars(all.filter(b => b.status === 'CLOSED'));
+      } else {
+        setBasarsLoadFailed(true);
       }
     } catch (error) {
       console.error('Error loading seller info:', error);
+      setBasarsLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -254,9 +260,9 @@ export default function SellerPage() {
       return;
     }
 
-    // Validate password length
-    if (newPassword.length < 6) {
-      setPasswordError('Das Passwort muss mindestens 6 Zeichen lang sein');
+    const passwordProblem = findPasswordProblem(newPassword);
+    if (passwordProblem) {
+      setPasswordError(passwordProblem);
       return;
     }
 
@@ -321,7 +327,9 @@ export default function SellerPage() {
             mit QR-Code und Übersicht deiner Verkäufe.
           </p>
 
-          {basars.length === 0 ? (
+          {basarsLoadFailed ? (
+            <p className="text-center text-red-500 py-6">Basare konnten nicht geladen werden – bitte Seite neu laden.</p>
+          ) : basars.length === 0 ? (
             <p className="text-center text-gray-400 py-6">
               {closedBasars.length > 0
                 ? 'Aktuell ist kein Basar für eine Teilnahme geöffnet.'
@@ -334,9 +342,10 @@ export default function SellerPage() {
                 const viaOrga = basar.myParticipation?.viaOrga ?? false;
                 // Dieselbe Entscheidung wie serverseitig in PUT /api/basars/[id]/participation,
                 // nur vorgezogen: der Knopf ist gesperrt, statt den Klick erst hinterher
-                // abzulehnen. Abmelden bleibt immer erlaubt – auch das entspricht dem Server.
+                // abzulehnen. Abmelden sperrt der Status (isDeregistrationLocked), wie im Server.
                 const notice = activationNotice(basar, isEmployee);
-                const canToggle = !viaOrga && (isActive || notice.canActivate);
+                const deregistrationLocked = isActive && isDeregistrationLocked(basar.status);
+                const canToggle = !viaOrga && (isActive ? !deregistrationLocked : notice.canActivate);
                 return (
                   <div key={basar.id} className="border border-gray-200 rounded-xl p-4">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -350,8 +359,8 @@ export default function SellerPage() {
                       {basar.location && ` · ${basar.location}`}
                     </p>
                     <p className="text-sm text-gray-500 mt-0.5">
-                      Max. {formatArticleLimit(maxArticlesFor(basar, { isEmployee, isOrga }))} Artikel · {Number(basar.commissionPercent).toFixed(0)}% Provision
-                      {Number(basar.entryFee) > 0 && ` · ${fmt(Number(basar.entryFee))} € Gebühr`}
+                      Max. {formatArticleLimit(maxArticlesFor(basar, { isEmployee, isOrga }))} Artikel · {fmtPercent(Number(basar.commissionPercent))} Provision
+                      {Number(basar.entryFee) > 0 && ` · ${fmt(Number(basar.entryFee))} Gebühr`}
                     </p>
                     <div className="flex flex-col sm:flex-row sm:items-center gap-3 mt-4">
                       {/* Beschriftung sagt den Stand *und* was ein Klick tut: "Teilnahme: AKTIV"
@@ -364,6 +373,7 @@ export default function SellerPage() {
                         disabled={viaOrga || togglingBasarId === basar.id || !canToggle}
                         title={viaOrga
                           ? 'Als Orga bist du in jedem Basar automatisch angemeldet.'
+                          : deregistrationLocked ? 'Während und nach dem Basar ist kein Abmelden mehr möglich.'
                           : !canToggle ? notice.message ?? undefined : undefined}
                         className={`px-6 py-3 rounded-xl font-bold transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed ${
                           isActive
@@ -371,7 +381,7 @@ export default function SellerPage() {
                             : 'bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-300'
                         }`}
                       >
-                        {togglingBasarId === basar.id ? '…' : viaOrga ? 'Aktiv (Orga)' : isActive ? '✓ Aktiv – abmelden' : 'Inaktiv – anmelden'}
+                        {togglingBasarId === basar.id ? '…' : viaOrga ? 'Aktiv (Orga)' : deregistrationLocked ? '✓ Aktiv' : isActive ? '✓ Aktiv – abmelden' : 'Inaktiv – anmelden'}
                       </button>
                       {/* Auch für Nicht-Teilnehmer sichtbar – was ohne aktive Teilnahme
                           erlaubt ist, entscheidet die Detailseite, nicht diese Karte. */}
@@ -539,7 +549,7 @@ export default function SellerPage() {
         {/* Rollenwechsel-Bestätigung */}
         {roleConfirm && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
+            <div role="dialog" aria-modal="true" className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
               <div className="flex items-start gap-3 mb-4">
                 <div className={`flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center ${roleConfirm === 'promote' ? 'bg-green-100' : 'bg-amber-100'}`}>
                   <svg className={`w-5 h-5 ${roleConfirm === 'promote' ? 'text-green-600' : 'text-amber-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -597,7 +607,7 @@ export default function SellerPage() {
         {/* Password Change Modal */}
         {showPasswordModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
+            <div role="dialog" aria-modal="true" className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
               <h3 className="text-xl font-bold mb-4 text-gray-900">Passwort ändern</h3>
               
               {passwordError && (
@@ -615,17 +625,18 @@ export default function SellerPage() {
               <form onSubmit={handlePasswordChange}>
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-900 mb-1">
+                    <label htmlFor="new-password" className="block text-sm font-medium text-gray-900 mb-1">
                       Neues Passwort
                     </label>
                     <div className="relative">
                       <input
+                        id="new-password"
                         type={showNewPassword ? "text" : "password"}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         className="w-full px-3 py-2 pr-10 border border-gray-300 text-gray-900 rounded-lg focus:ring-2 focus:ring-yellow-500 focus:border-transparent"
                         required
-                        minLength={6}
+                        minLength={MIN_PASSWORD_LENGTH}
                         disabled={changingPassword}
                         autoFocus
                       />
@@ -648,15 +659,16 @@ export default function SellerPage() {
                         )}
                       </button>
                     </div>
-                    <p className="mt-1 text-xs text-gray-500">Mindestens 6 Zeichen</p>
+                    <p className="mt-1 text-xs text-gray-500">Mindestens {MIN_PASSWORD_LENGTH} Zeichen</p>
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-900 mb-1">
+                    <label htmlFor="confirm-password" className="block text-sm font-medium text-gray-900 mb-1">
                       Passwort bestätigen
                     </label>
                     <div className="relative">
                       <input
+                        id="confirm-password"
                         type={showConfirmPassword ? "text" : "password"}
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
@@ -717,7 +729,7 @@ export default function SellerPage() {
         {/* Anmelde-Bestätigung: AGB und Datenschutz */}
         {activateConfirm && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
+            <div role="dialog" aria-modal="true" className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
               <div className="flex items-start gap-3 mb-4">
                 <div className="flex-shrink-0 w-10 h-10 rounded-full bg-green-100 flex items-center justify-center">
                   <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -790,7 +802,7 @@ export default function SellerPage() {
         {/* Abmelde-Bestätigung */}
         {deactivateConfirm && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
+            <div role="dialog" aria-modal="true" className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
               <div className="flex items-start gap-3 mb-4">
                 <div className="flex-shrink-0 w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
                   <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -9,19 +9,21 @@
  * `.claude/guard.js` existiert – ein Fehlklick am Basartag wäre nicht reparierbar.
  *
  * Zwei Riegel, beide über Umgebungsvariablen und nicht im Skript abschaltbar:
- *   RESTORE_ALLOW_WIPE=1     – bestätigt, dass die Zieltabellen geleert werden dürfen.
- *   RESTORE_ALLOW_REMOTE=1   – zusätzlich nötig, wenn das Ziel nicht localhost ist.
+ *   RESTORE_ALLOW_WIPE=1            – bestätigt, dass die Zieltabellen geleert werden dürfen.
+ *   RESTORE_ALLOW_REMOTE=<Host>     – zusätzlich nötig, wenn eine der beiden Datenbank-URLs
+ *                                     nicht lokal ist; nennt den Host aus POSTGRES_PRISMA_URL.
  *
  * Der zweite Riegel ist eine Schwelle, keine Mauer: im Ernstfall *ist* das Ziel die
  * entfernte Datenbank. Er soll nur verhindern, dass ein Übungslauf versehentlich
- * dorthin geht.
+ * dorthin geht. Prüfungen und Schreiblauf stehen in scripts/restore-lib.mjs.
  *
  * Bekannte Abweichung: Spalten mit `@updatedAt` (`Basar.updatedAt`,
  * `SellerArticle.updatedAt`) setzt Prisma beim Einfügen auf „jetzt". Der ursprüngliche
  * Zeitstempel geht verloren, alle fachlich genutzten Daten bleiben erhalten.
  */
 import { readFileSync } from 'node:fs';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
+import { findRestoreTargetProblem, findBackupTableProblem, restoreBackup } from './restore-lib.mjs';
 
 const file = process.argv[2];
 if (!file) {
@@ -29,17 +31,14 @@ if (!file) {
   process.exit(1);
 }
 
-const target = process.env.POSTGRES_URL_NON_POOLING ?? process.env.POSTGRES_PRISMA_URL ?? '';
-const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(target);
-
 if (process.env.RESTORE_ALLOW_WIPE !== '1') {
   console.error('Abbruch: Dieses Skript LEERT alle Tabellen, bevor es einfügt.');
   console.error('Wenn das gewollt ist: RESTORE_ALLOW_WIPE=1 setzen.');
   process.exit(1);
 }
-if (!isLocal && process.env.RESTORE_ALLOW_REMOTE !== '1') {
-  console.error(`Abbruch: Ziel ist nicht localhost (${target.replace(/:[^:@]*@/, ':***@') || 'keine URL gesetzt'}).`);
-  console.error('Für eine entfernte Datenbank zusätzlich RESTORE_ALLOW_REMOTE=1 setzen.');
+const targetProblem = findRestoreTargetProblem(process.env);
+if (targetProblem) {
+  console.error(`Abbruch: ${targetProblem}`);
   process.exit(1);
 }
 
@@ -56,34 +55,19 @@ if (backup.format !== 1 || !backup.tables) {
   console.error('Abbruch: Datei sieht nicht wie eine Sicherung dieses Systems aus.');
   process.exit(1);
 }
-
-// Die Fremdschlüssel-Reihenfolge steht in der Datei (Eltern vor Kindern, siehe
-// app/lib/backup.ts). Sie wird hier nicht noch einmal aufgeschrieben, damit es keine
-// zweite Liste gibt, die auseinanderlaufen kann.
-const tableNames = Object.keys(backup.tables);
-const modelOf = (name) => name[0].toLowerCase() + name.slice(1);
-const CHUNK = 1000;
+const tableProblem = findBackupTableProblem(Object.keys(backup.tables), Object.values(Prisma.ModelName));
+if (tableProblem) {
+  console.error(`Abbruch: ${tableProblem}`);
+  process.exit(1);
+}
 
 const prisma = new PrismaClient();
 
 try {
   console.log(`Sicherung vom ${backup.createdAt}`);
-  for (const name of tableNames) console.log(`  ${name}: ${backup.tables[name].length}`);
+  for (const name of Object.keys(backup.tables)) console.log(`  ${name}: ${backup.tables[name].length}`);
 
-  // Leeren in umgekehrter Reihenfolge: Kinder vor Eltern.
-  for (const name of [...tableNames].reverse()) {
-    const { count } = await prisma[modelOf(name)].deleteMany({});
-    if (count) console.log(`geleert  ${name}: ${count}`);
-  }
-
-  // Einfügen in Dateireihenfolge: Eltern vor Kindern.
-  for (const name of tableNames) {
-    const rows = backup.tables[name];
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      await prisma[modelOf(name)].createMany({ data: rows.slice(i, i + CHUNK) });
-    }
-    if (rows.length) console.log(`geladen  ${name}: ${rows.length}`);
-  }
+  await restoreBackup(prisma, backup);
 
   console.log('Fertig.');
 } finally {

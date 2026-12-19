@@ -240,6 +240,35 @@ describe('PUT /api/basars/[id]/participation', () => {
     expect((await res.json()).isActive).toBe(false);
   });
 
+  // Ab ACTIVE hängen an der Teilnahme Verkäufe und die Abrechnung („nur aktive" im Sammeldruck).
+  // Ein Abmelden ließe sich vom Verkäufer nicht zurücknehmen und fiele aus dem Sammeldruck.
+  it.each([
+    ['ACTIVE', 'Aktiv', sellerToken(1234), {}],
+    ['CLOSED', 'Geschlossen', sellerToken(1234), {}],
+    ['ACTIVE', 'Aktiv', adminToken(), { sellerId: 1234 }],
+  ])('Abmelden im Status %s: 409, nichts geschrieben', async (status, label, token, extraBody) => {
+    cookiesGetMock.mockReturnValue({ value: token });
+    prismaMock.basar.findUnique.mockResolvedValue({ ...openBasar, status });
+    prismaMock.basarSeller.findUnique.mockResolvedValue(activeBasarSeller);
+
+    const res = await PUT(makeRequest({ ...extraBody, isActive: false }), makeContext());
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: `Abmelden ist im Basar-Status „${label}" nicht mehr möglich.` });
+    expect(prismaMock.basarSeller.upsert).not.toHaveBeenCalled();
+  });
+
+  it('Abmelden im Status OPEN bleibt erlaubt', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.basarSeller.findUnique.mockResolvedValue(activeBasarSeller);
+    prismaMock.basarSeller.upsert.mockResolvedValue({ ...activeBasarSeller, isActive: false });
+
+    const res = await PUT(makeRequest({ isActive: false }), makeContext());
+
+    expect(res.status).toBe(200);
+    expect(prismaMock.basarSeller.upsert.mock.calls[0][0].update).toEqual({ isActive: false });
+  });
+
   it('admin bypasses the activation window and capacity check', async () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.basar.findUnique.mockResolvedValue({
@@ -362,6 +391,21 @@ describe('PUT /api/basars/[id]/participation', () => {
       expect(data.subject).toMatch(/Herbst Basar/);
       expect(data.html).toMatch(/Anlieferung/);
       expect(data.html).toMatch(/Abholung/);
+    });
+
+    it('maskiert Vorname und Basartitel im Mail-HTML', async () => {
+      cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+      prismaMock.basar.findUnique.mockResolvedValue({ ...openBasar, title: '<b>Basar</b>' });
+      prismaMock.seller.findUnique.mockResolvedValue({ ...seller, firstName: '<a href=x>' });
+      prismaMock.basarSeller.upsert.mockResolvedValue(activeBasarSeller);
+
+      await PUT(makeRequest({ isActive: true, acceptedTerms: true }), makeContext());
+
+      const html = prismaMock.mailQueue.create.mock.calls[0][0].data.html as string;
+      expect(html).toContain('Hallo &#60;a href=x&#62;,');
+      expect(html).toContain('Teilnahme bestätigt: &#60;b&#62;Basar&#60;/b&#62;</h1>');
+      expect(html).toContain('<strong>&#60;b&#62;Basar&#60;/b&#62;</strong>');
+      expect(html).not.toContain('<a href=x>');
     });
 
     it('does not enqueue an email when deactivating', async () => {

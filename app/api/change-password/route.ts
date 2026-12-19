@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/app/lib/prisma';
-import { requireAuth } from '@/app/lib/apiAuth';
+import { requireAuth, rejectTokenOfEarlierHolder } from '@/app/lib/apiAuth';
 import bcrypt from 'bcrypt';
+import { findPasswordProblem } from '@/app/lib/password';
 
 // POST /api/change-password  body: { newPassword }
 // Ändert das Passwort des *angemeldeten* Kontos. Die Verkäufernummer kommt aus dem Token,
@@ -28,12 +29,9 @@ export async function POST(req: Request) {
       );
     }
 
-    // Validate new password length
-    if (newPassword.length < 6) {
-      return NextResponse.json(
-        { error: 'Das Passwort muss mindestens 6 Zeichen lang sein' },
-        { status: 400 }
-      );
+    const passwordProblem = findPasswordProblem(newPassword);
+    if (passwordProblem) {
+      return NextResponse.json({ error: passwordProblem }, { status: 400 });
     }
 
     // Find the seller
@@ -45,6 +43,8 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+    const rejected = rejectTokenOfEarlierHolder(authResult.auth, seller.createdAt);
+    if (rejected) return rejected;
 
     // Hash new password
     const hashedPassword = await bcrypt.hash(newPassword, 10);

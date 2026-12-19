@@ -9,10 +9,15 @@ export async function POST(request: NextRequest) {
     if (authResult.response) return authResult.response;
 
     const body = await request.json();
-    const { sellerId } = body;
+    // Zielwert statt Umschalten: ein Doppelklick stufte sonst zurück und nahm das
+    // Orga-Kennzeichen unbemerkt mit.
+    const { sellerId, value } = body;
 
     if (!sellerId) {
       return NextResponse.json({ error: 'Verkäufer-ID ist erforderlich' }, { status: 400 });
+    }
+    if (typeof value !== 'boolean') {
+      return NextResponse.json({ error: 'value (boolean) ist ein Pflichtfeld' }, { status: 400 });
     }
 
     // Parse sellerId to integer
@@ -31,7 +36,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Verkäufer nicht gefunden' }, { status: 404 });
     }
 
-    const nextIsEmployee = !seller.isEmployee;
+    const nextIsEmployee = value;
 
     // Orga faellt beim Zurueckstufen mit weg – die Regel steht in setEmployeeStatus,
     // weil sie seit der Selbstbedienung (app/api/me/role) zwei Aufrufer hat.
@@ -47,7 +52,7 @@ export async function POST(request: NextRequest) {
         + (orgaRemoved ? ' – Orga-Kennzeichen wurde dabei entfernt' : '')
     });
   } catch (error: any) {
-    console.error('Error toggling employee status:', error);
+    console.error('POST /api/admin/toggle-employee-status error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Ändern der Rolle' },
       { status: 500 }

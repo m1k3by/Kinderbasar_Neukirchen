@@ -41,6 +41,14 @@ describe('POST /api/seller-articles (Anlegen ohne Basar)', () => {
     expect(prismaMock.sellerArticle.create).not.toHaveBeenCalled();
   });
 
+  it('400 für einen Preis außerhalb des 0,50-€-Rasters (direkter Aufruf), nichts geschrieben', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    const res = await POST(makeJsonRequest('POST', { title: 'Shirt', price: 3.33 }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/Vielfaches von 0,50/);
+    expect(prismaMock.sellerArticle.create).not.toHaveBeenCalled();
+  });
+
   it('legt den Eintrag für den eigenen Verkäufer an (sellerId aus dem Body ignoriert), mit QR-Code und Tags', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     prismaMock.sellerArticle.create.mockResolvedValue({ id: 'sa-9', price: dec(2.5), tags: ['Sommer'] });
@@ -111,6 +119,16 @@ describe('PATCH /api/seller-articles (Bearbeiten)', () => {
     const res = await PATCH(makeJsonRequest('PATCH', { id: 'sa-1', title: 'Neu' }));
     expect(res.status).toBe(200);
     expect(prismaMock.sellerArticle.update.mock.calls[0][0].data).not.toHaveProperty('price');
+  });
+
+  it('alter Preis außerhalb des Rasters: Bearbeiten klappt trotzdem, Preis bleibt', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.sellerArticle.findUnique.mockResolvedValue({ id: 'sa-1', sellerId: 1234, price: dec(3.33) });
+    prismaMock.sellerArticle.update.mockResolvedValue({ id: 'sa-1', price: dec(3.33), tags: [] });
+    prismaMock.article.updateMany.mockResolvedValue({ count: 0 });
+    const res = await PATCH(makeJsonRequest('PATCH', { id: 'sa-1', title: 'Neu', price: 3.33 }));
+    expect(res.status).toBe(200);
+    expect(prismaMock.sellerArticle.update.mock.calls[0][0].data).toEqual({ title: 'Neu', sizeLabel: null, gender: null, tags: [] });
   });
 });
 

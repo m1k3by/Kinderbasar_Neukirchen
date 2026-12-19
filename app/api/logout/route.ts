@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { sellerIdCookieOptions, sessionCookieOptions } from '../../lib/auth';
 
 /**
  * POST /api/logout – beendet die Sitzung.
@@ -12,17 +13,14 @@ import { NextResponse } from 'next/server';
  * Bewusst POST und nicht GET: eine GET-Route hinter einem <Link> würde Next.js beim
  * Überfahren vorladen (Prefetch) und die Sitzung ungefragt beenden.
  *
- * Die Cookie-Optionen müssen die aus app/api/login/route.ts spiegeln – Name allein genügt
- * nicht, ein abweichender `path` löscht ein anderes Cookie als das gesetzte.
+ * Gelöscht wird mit denselben Cookie-Optionen wie beim Setzen (app/lib/auth.ts) – Name allein
+ * genügt nicht, ein abweichender `path` löscht ein anderes Cookie als das gesetzte.
  */
 export async function POST() {
   const response = NextResponse.json({ success: true });
-  response.cookies.set('token', '', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 0,
-    path: '/',
-  });
+  response.cookies.set('token', '', sessionCookieOptions(0));
+  // Verkäufer- und Mitarbeiterseiten lesen die Nummer aus diesem Cookie; stehen gelassen,
+  // zeigten sie nach dem Logout die Nummer des letzten Nutzers.
+  response.cookies.set('sellerId', '', sellerIdCookieOptions(0));
   return response;
 }

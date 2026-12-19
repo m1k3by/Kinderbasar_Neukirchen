@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import Header from '../../../components/Header';
 import { getNavLinks } from '../../../lib/navLinks';
+import { fmt } from '../../../lib/money';
 
 /**
  * Verkaufte Artikel, nach Basar gruppiert. Getrennt von „Meine Artikel", weil verkaufte
@@ -24,7 +25,6 @@ interface Item {
 }
 interface Group { basarId: string; title: string; eventDate: string; rows: { item: Item; soldAt: string | null; salePrice: number | null }[] }
 
-const fmt = (n: number) => n.toFixed(2).replace('.', ',');
 const GENDER_STYLE: Record<string, string> = {
   Mädchen: 'bg-pink-50 text-pink-700',
   Junge: 'bg-sky-50 text-sky-700',
@@ -137,9 +137,9 @@ export default function SoldArticlesPage() {
                         </div>
                         {/* Verkaufspreis; weicht er vom Etikett ab (an der Kasse geändert), steht der Etikettenpreis durchgestrichen daneben. */}
                         <div className="text-right whitespace-nowrap">
-                          <span className="text-lg font-extrabold tabular-nums text-gray-900">{fmt(salePrice ?? a.price)} €</span>
+                          <span className="text-lg font-extrabold tabular-nums text-gray-900">{fmt(salePrice ?? a.price)}</span>
                           {salePrice !== null && Math.round(salePrice * 100) !== Math.round(a.price * 100) && (
-                            <span className="block text-xs text-gray-400 line-through tabular-nums" title="Preis auf dem Etikett">{fmt(a.price)} €</span>
+                            <span className="block text-xs text-gray-400 line-through tabular-nums" title="Preis auf dem Etikett">{fmt(a.price)}</span>
                           )}
                         </div>
                       </div>

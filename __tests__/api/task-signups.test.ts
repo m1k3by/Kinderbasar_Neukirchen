@@ -19,7 +19,7 @@ const prismaMock = vi.hoisted(() => ({
     findMany: vi.fn(),
     count: vi.fn(),
     create: vi.fn(),
-    delete: vi.fn(),
+    deleteMany: vi.fn(),
   },
   task: {
     findUnique: vi.fn(),
@@ -34,6 +34,14 @@ vi.mock('@/app/lib/prisma', () => ({ prisma: prismaMock }));
 // basars-id-sales.test.ts).
 function mockTransactionSuccess() {
   prismaMock.$transaction.mockImplementation(async (fn: any) => fn(prismaMock));
+}
+
+/** Der $queryRaw-Aufruf, dessen SQL passt: Werte und Aufrufposition. */
+function lockCall(sql: RegExp) {
+  const index = prismaMock.$queryRaw.mock.calls.findIndex(([strings]) => sql.test(strings.join('?')));
+  expect(index).toBeGreaterThanOrEqual(0);
+  const [, ...values] = prismaMock.$queryRaw.mock.calls[index];
+  return { values, order: prismaMock.$queryRaw.mock.invocationCallOrder[index] };
 }
 
 import { POST, DELETE } from '@/app/api/task-signups/route';
@@ -98,10 +106,12 @@ describe('POST /api/task-signups', () => {
 
   it('returns 400 when already signed up', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.task.findUnique.mockResolvedValue(fakeTask);
     prismaMock.taskSignup.findUnique.mockResolvedValue({ id: 'existing' });
     const res = await POST(makePostRequest({ taskId: 'task-1', sellerId: 1234, basarId: BASAR }));
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/bereits/i);
+    expect(prismaMock.taskSignup.create).not.toHaveBeenCalled();
   });
 
   it('returns 404 when task not found', async () => {
@@ -141,12 +151,35 @@ describe('POST /api/task-signups', () => {
 
     // Die Transaktion allein verhindert das Überbuchen nicht – erst die Zeilensperre auf der
     // Aufgabe, und zwar vor dem Zählen.
-    const [strings, ...values] = prismaMock.$queryRaw.mock.calls[0];
-    expect(strings.join('?')).toMatch(/SELECT 1 FROM "Task" WHERE id = \? FOR UPDATE/);
-    expect(values).toEqual(['task-1']);
-    expect(prismaMock.$queryRaw.mock.invocationCallOrder[0])
+    const taskLock = lockCall(/SELECT 1 FROM "Task" WHERE id = \? FOR UPDATE/);
+    expect(taskLock.values).toEqual(['task-1']);
+    expect(taskLock.order)
       .toBeLessThan(prismaMock.taskSignup.count.mock.invocationCallOrder[0]);
     expect(prismaMock.taskSignup.count.mock.invocationCallOrder[0])
+      .toBeLessThan(prismaMock.taskSignup.create.mock.invocationCallOrder[0]);
+  });
+
+  // Doppeltipp oder zwei Knöpfe kurz nacheinander: die Sperre auf der Aufgabe trennt nur
+  // Anfragen für dieselbe Aufgabe. Dublette und Überschneidung gehören zur Person, also
+  // sperrt die Route zuerst deren Zeile und prüft danach. Sonst bestanden zwei Anfragen
+  // beide die Prüfung, und die zweite lief in P2002 (500) oder buchte eine Überschneidung.
+  it('sperrt die Person, bevor Dublette und Überschneidung geprüft werden', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.taskSignup.findUnique.mockResolvedValue(null);
+    prismaMock.task.findUnique.mockResolvedValue(fakeTask);
+    prismaMock.taskSignup.findMany.mockResolvedValue([]);
+    prismaMock.taskSignup.count.mockResolvedValue(0);
+    prismaMock.taskSignup.create.mockResolvedValue({ id: 'new-signup' });
+
+    await POST(makePostRequest({ taskId: 'task-1', sellerId: 1234, basarId: BASAR }));
+
+    const sellerLock = lockCall(/SELECT 1 FROM "Seller" WHERE "sellerId" = \? FOR UPDATE/);
+    expect(sellerLock.values).toEqual([1234]);
+    const taskLock = lockCall(/SELECT 1 FROM "Task" WHERE id = \? FOR UPDATE/);
+    expect(sellerLock.order).toBeLessThan(taskLock.order);
+    expect(sellerLock.order).toBeLessThan(prismaMock.taskSignup.findUnique.mock.invocationCallOrder[0]);
+    expect(sellerLock.order).toBeLessThan(prismaMock.taskSignup.findMany.mock.invocationCallOrder[0]);
+    expect(prismaMock.taskSignup.findMany.mock.invocationCallOrder[0])
       .toBeLessThan(prismaMock.taskSignup.create.mock.invocationCallOrder[0]);
   });
 
@@ -208,29 +241,38 @@ describe('DELETE /api/task-signups', () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
     const res = await DELETE(makeDeleteRequest('task-1', '1234', ''));
     expect(res.status).toBe(400);
-    expect(prismaMock.taskSignup.delete).not.toHaveBeenCalled();
+    expect(prismaMock.taskSignup.deleteMany).not.toHaveBeenCalled();
   });
 
-  it('löscht über den dreiteiligen Unique-Key, nicht über taskId+sellerId', async () => {
+  it('löscht über alle drei Teile des Unique-Keys, nicht über taskId+sellerId', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    prismaMock.taskSignup.delete.mockResolvedValue({});
+    prismaMock.taskSignup.deleteMany.mockResolvedValue({ count: 1 });
     await DELETE(makeDeleteRequest('task-1', '1234'));
-    expect(prismaMock.taskSignup.delete).toHaveBeenCalledWith({
-      where: { taskId_sellerId_basarId: { taskId: 'task-1', sellerId: 1234, basarId: BASAR } },
+    expect(prismaMock.taskSignup.deleteMany).toHaveBeenCalledWith({
+      where: { taskId: 'task-1', sellerId: 1234, basarId: BASAR },
     });
   });
 
   it('deletes signup and returns success (self)', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    prismaMock.taskSignup.delete.mockResolvedValue({});
+    prismaMock.taskSignup.deleteMany.mockResolvedValue({ count: 1 });
     const res = await DELETE(makeDeleteRequest('task-1', '1234'));
     expect(res.status).toBe(200);
     expect((await res.json()).success).toBe(true);
   });
 
+  // Doppeltipp auf „Austragen": die zweite Anfrage findet keine Zeile mehr. delete() warf
+  // dann P2025, die Antwort war 500.
+  it('404, wenn es die Anmeldung nicht (mehr) gibt', async () => {
+    cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
+    prismaMock.taskSignup.deleteMany.mockResolvedValue({ count: 0 });
+    const res = await DELETE(makeDeleteRequest('task-1', '1234'));
+    expect(res.status).toBe(404);
+  });
+
   it('returns 500 on DB error', async () => {
     cookiesGetMock.mockReturnValue({ value: sellerToken(1234) });
-    prismaMock.taskSignup.delete.mockRejectedValue(new Error('DB error'));
+    prismaMock.taskSignup.deleteMany.mockRejectedValue(new Error('DB error'));
     const res = await DELETE(makeDeleteRequest('task-1', '1234'));
     expect(res.status).toBe(500);
   });

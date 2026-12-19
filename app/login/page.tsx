@@ -10,10 +10,13 @@ export default function LoginPage() {
   });
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  // Knopf bis zur Antwort sperren.
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSubmitting(true);
 
     try {
       const res = await fetch('/api/login', {
@@ -36,6 +39,8 @@ export default function LoginPage() {
       window.location.href = target;
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -55,11 +60,13 @@ export default function LoginPage() {
         <form onSubmit={handleSubmit}>
           <div className="space-y-5">
             <div>
-              <label className="block text-gray-700 text-lg font-bold mb-2">
+              <label htmlFor="login-email" className="block text-gray-700 text-lg font-bold mb-2">
                 E-Mail oder Benutzername
               </label>
               <input
+                id="login-email"
                 type="text"
+                autoComplete="username"
                 className="w-full px-4 py-3 text-lg border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={formData.email}
                 onChange={(e) =>
@@ -70,12 +77,14 @@ export default function LoginPage() {
               />
             </div>
             <div>
-              <label className="block text-gray-700 text-lg font-bold mb-2">
+              <label htmlFor="login-password" className="block text-gray-700 text-lg font-bold mb-2">
                 Passwort
               </label>
               <div className="relative">
                 <input
+                  id="login-password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   className="w-full px-4 py-3 text-lg border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 pr-12"
                   value={formData.password}
                   onChange={(e) =>
@@ -112,9 +121,10 @@ export default function LoginPage() {
             </div>
             <button
               type="submit"
-              className="w-full bg-yellow-500 text-gray-800 font-bold py-3 px-4 text-lg rounded hover:bg-yellow-600 focus:outline-none focus:ring-2 focus:ring-yellow-500 shadow"
+              disabled={submitting}
+              className="w-full bg-yellow-500 text-gray-800 font-bold py-3 px-4 text-lg rounded hover:bg-yellow-600 focus:outline-none focus:ring-2 focus:ring-yellow-500 shadow disabled:opacity-50"
             >
-              Anmelden
+              {submitting ? 'Anmelden…' : 'Anmelden'}
             </button>
           </div>
         </form>

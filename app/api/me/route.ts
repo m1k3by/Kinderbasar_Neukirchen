@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../lib/prisma';
-import { requireAuth } from '../../lib/apiAuth';
+import { requireAuth, rejectTokenOfEarlierHolder } from '../../lib/apiAuth';
 
 // GET /api/me – the calling user's own record only (no qrCode/barcode blobs, no nested
 // taskSignups/cakes). Replaces the old pattern of fetching the entire /api/sellers table
@@ -31,14 +31,18 @@ export async function GET() {
         isEmployee: true,
         isCashier: true,
         isOrga: true,
+        createdAt: true,
       },
     });
 
     if (!seller) {
       return NextResponse.json({ error: 'Verkäufer nicht gefunden' }, { status: 404 });
     }
+    const { createdAt: accountCreatedAt, ...ownRecord } = seller;
+    const rejected = rejectTokenOfEarlierHolder(auth, accountCreatedAt);
+    if (rejected) return rejected;
 
-    return NextResponse.json(seller);
+    return NextResponse.json(ownRecord);
   } catch (error) {
     console.error('GET /api/me error:', error);
     return NextResponse.json({ error: 'Interner Serverfehler' }, { status: 500 });

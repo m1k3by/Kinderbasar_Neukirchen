@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Header from '../../components/Header';
 import ManualLookup from '../../components/ManualLookup';
 import { getNavLinks } from '../../lib/navLinks';
+import { fmt } from '../../lib/money';
 import { STATUS_LABELS, type BasarStatusValue } from '../../lib/basarStatus';
 import type { LookupArticle } from '../../lib/manualLookup';
 import {
@@ -54,8 +55,6 @@ const ARTICLE_STATUS: Record<Occurrence['status'], string> = {
   SOLD: 'Verkauft',
   RETURNED: 'Zurückgegeben',
 };
-
-const euro = (n: number) => `${n.toFixed(2).replace('.', ',')} €`;
 
 /**
  * Etiketten-Check (nur Admin): Etikett scannen oder Artikel manuell suchen und sehen, was
@@ -254,7 +253,7 @@ function CheckResultCard({ view }: { view: View }) {
           <p className="text-lg font-bold text-gray-900 break-words">{label.title}</p>
           <p className="text-sm text-gray-700">
             {label.sizeLabel ? `Größe ${label.sizeLabel}` : 'ohne Größe'}
-            {label.gender && ` · ${label.gender}`} · <strong>{euro(label.price)}</strong>
+            {label.gender && ` · ${label.gender}`} · <strong>{fmt(label.price)}</strong>
           </p>
           <p className="text-xs text-gray-400 mt-0.5">
             Code: <code className="break-all">{data.qrCode}</code>
@@ -300,7 +299,7 @@ function CheckResultCard({ view }: { view: View }) {
                     Basar: {STATUS_LABELS[o.basar.status] ?? o.basar.status}
                     {o.status === 'SOLD' && o.soldAt &&
                       ` · verkauft am ${new Date(o.soldAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}`}
-                    {o.salePrice !== null && o.salePrice !== o.price && ` für ${euro(o.salePrice)}`}
+                    {o.salePrice !== null && o.salePrice !== o.price && ` für ${fmt(o.salePrice)}`}
                   </p>
                 </li>
               ))}

@@ -316,18 +316,16 @@ test('Scan im echten Basar findet den echten Artikel, nicht den gleichnamigen im
   expect((await r.json()).basarId).toBe(st.basarId);
 });
 
-test('Verkauf: per QR-Code, Preisgrenzen, Artikel aus dem anderen Basar wird abgewiesen', async () => {
+test('Verkauf: per QR-Code, mitgeschickter Preis wird ignoriert, Artikel aus dem anderen Basar wird abgewiesen', async () => {
   const sell = (data: object) => kasse.post(`/api/basars/${st.basarId}/sales`, { data });
-  const ok = await (await sell({ items: [{ qrCode: st.s1Articles[0].qrCode }], clientTxId: 'tx-1' })).json();
+  // Ein mitgeschickter Preis zählt nicht: gebucht wird der Artikelpreis aus der Datenbank.
+  const ok = await (await sell({ items: [{ qrCode: st.s1Articles[0].qrCode, salePrice: 0.01 }], clientTxId: 'tx-1' })).json();
   expect(ok.results[0].success, JSON.stringify(ok)).toBe(true);
   st.saleIds.push(ok.results[0].saleId);
-  expect((await prisma.article.findUnique({ where: { id: st.s1Articles[0].id } }))?.status).toBe('SOLD');
-
-  for (const salePrice of [0, -1, 1001]) {
-    const bad = await (await sell({ items: [{ articleId: st.s1Articles[1].id, salePrice }] })).json();
-    expect(bad.results[0].error, `Preis ${salePrice}`).toBeTruthy();
-  }
-  expect((await prisma.article.findUnique({ where: { id: st.s1Articles[1].id } }))?.status).toBe('AVAILABLE');
+  const sold = await prisma.article.findUnique({ where: { id: st.s1Articles[0].id } });
+  expect(sold?.status).toBe('SOLD');
+  const sale = await prisma.sale.findUnique({ where: { id: ok.results[0].saleId } });
+  expect(Number(sale?.salePrice)).toBe(Number(sold?.price));
 
   // Artikel-ID aus dem Testbasar an der Kasse des echten Basars.
   const fremd = await prisma.article.findFirst({ where: { basarSeller: { basarId: st.testBasarId } } });
@@ -354,7 +352,7 @@ test('Storno: Artikel wieder verfügbar, erneut verkaufbar', async () => {
   expect(sale?.isCancelled).toBe(true);
   expect(sale?.cancelledById).toBe(KASSE.sellerId);
   expect((await prisma.article.findUnique({ where: { id: st.s1Articles[1].id } }))?.status).toBe('AVAILABLE');
-  const again = await (await kasse.post(`/api/basars/${st.basarId}/sales`, { data: { items: [{ articleId: st.s1Articles[1].id, salePrice: 10 }] } })).json();
+  const again = await (await kasse.post(`/api/basars/${st.basarId}/sales`, { data: { items: [{ articleId: st.s1Articles[1].id }] } })).json();
   expect(again.results[0].success).toBe(true);
   st.saleIds.push(again.results[0].saleId);
 });

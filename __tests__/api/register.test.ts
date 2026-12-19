@@ -116,7 +116,7 @@ describe('POST /api/register', () => {
     expect((await res.json()).error).toMatch(/bereits registriert/i);
   });
 
-  it('creates seller successfully and returns 201', async () => {
+  it('creates seller successfully and returns 200', async () => {
     prismaMock.seller.findUnique.mockResolvedValue(null); // email not found
     prismaMock.seller.create.mockResolvedValue(createdSeller);
     const res = await POST(makeNextRequest(validBody));
@@ -146,6 +146,40 @@ describe('POST /api/register', () => {
     const res = await POST(makeNextRequest({ email: 'test@example.com', firstName: '   ', lastName: 'Muster' }));
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/Pflichtfelder/i);
+  });
+
+  it('maskiert die Mailadresse im Mail-HTML', async () => {
+    prismaMock.seller.findUnique.mockResolvedValue(null);
+    prismaMock.seller.create.mockResolvedValue(createdSeller);
+
+    const res = await POST(makeNextRequest({ email: '<i>x</i>@example.com', firstName: 'Max', lastName: 'Muster' }));
+
+    expect(res.status).toBe(200);
+    const html = prismaMock.mailQueue.create.mock.calls[0][0].data.html as string;
+    expect(html).toContain('&#60;i&#62;x&#60;/i&#62;@example.com');
+    expect(html).not.toContain('<i>');
+  });
+
+  it.each([
+    ['Vorname', { firstName: 'a'.repeat(61), lastName: 'Muster' }],
+    ['Nachname', { firstName: 'Max', lastName: 'b'.repeat(61) }],
+  ])('%s über 60 Zeichen → 400, nichts angelegt', async (_name, names) => {
+    prismaMock.seller.findUnique.mockResolvedValue(null);
+
+    const res = await POST(makeNextRequest({ email: 'test@example.com', ...names }));
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Vor- und Nachname dürfen höchstens 60 Zeichen lang sein');
+    expect(prismaMock.seller.create).not.toHaveBeenCalled();
+  });
+
+  it('Namen mit genau 60 Zeichen werden angenommen', async () => {
+    prismaMock.seller.findUnique.mockResolvedValue(null);
+    prismaMock.seller.create.mockResolvedValue(createdSeller);
+
+    const res = await POST(makeNextRequest({ email: 'test@example.com', firstName: 'a'.repeat(60), lastName: 'b'.repeat(60) }));
+
+    expect(res.status).toBe(200);
   });
 
   it('registration has no notion of a basar at all – no basar/basarSeller lookups happen', async () => {
@@ -196,7 +230,7 @@ describe('POST /api/register', () => {
   // Der Anhang "Generelle_Verkäuferinformationen.jpeg" wurde am 26.08.2026 entfernt. Er hing
   // als absoluter Pfad in der Warteschlange und war der einzige Grund, warum überhaupt Zeilen
   // mit attempts>0 entstanden (ENOENT, wenn die zustellende Invocation eine andere war als die
-  // einreihende – siehe app/lib/mailQueue.ts). Ohne Anhang gibt es diese Fehlerklasse hier nicht mehr.
+  // einreihende). Ohne Anhang gibt es diese Fehlerklasse hier nicht mehr.
   it('the confirmation email carries no attachment', async () => {
     prismaMock.seller.findUnique.mockResolvedValue(null);
     prismaMock.seller.create.mockResolvedValue(createdSeller);
@@ -206,7 +240,7 @@ describe('POST /api/register', () => {
     expect(data.html as string).not.toMatch(/Anhang|Verkäuferinformationen/i);
   });
 
-  it('registration still succeeds (201) even if enqueueing the confirmation email fails', async () => {
+  it('registration still succeeds (200) even if enqueueing the confirmation email fails', async () => {
     prismaMock.seller.findUnique.mockResolvedValue(null);
     prismaMock.seller.create.mockResolvedValue(createdSeller);
     prismaMock.mailQueue.create.mockRejectedValue(new Error('DB down'));
@@ -222,6 +256,55 @@ describe('POST /api/register', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     const res = await POST(makeNextRequest(validBody, adminToken()));
     expect(res.status).toBe(200);
+  });
+
+  // console.error schreibt in Produktion eine ErrorLog-Zeile. Eine offene Route darf das für
+  // kaputte Eingaben nicht tun, sonst füllt jeder anonyme Aufruf die Tabelle.
+  describe('kaputter Body', () => {
+    function makeRequestWithJson(json: () => Promise<unknown>) {
+      return { ...makeNextRequest({}), json: vi.fn(json) };
+    }
+
+    it.each([
+      ['kein JSON', () => Promise.reject(new SyntaxError('Unexpected end of JSON input'))],
+      ['JSON null', () => Promise.resolve(null)],
+      ['firstName als Zahl', () => Promise.resolve({ ...validBody, firstName: 1 })],
+      ['lastName als Objekt', () => Promise.resolve({ ...validBody, lastName: { a: 1 } })],
+    ])('%s → 400 ohne console.error und ohne Konto', async (_name, json) => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      prismaMock.seller.create.mockResolvedValue(createdSeller);
+
+      const res = await POST(makeRequestWithJson(json));
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/Pflichtfelder/i);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(prismaMock.seller.create).not.toHaveBeenCalled();
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('das IP-Limit greift vor dem Parsen: 429, ohne den Body zu lesen', async () => {
+      rateLimitMock.mockImplementation(async (key: string) => !key.startsWith('register:ip:'));
+      const req = makeRequestWithJson(() => Promise.reject(new SyntaxError('Unexpected end of JSON input')));
+
+      const res = await POST(req);
+
+      expect(res.status).toBe(429);
+      expect(req.json).not.toHaveBeenCalled();
+      expect(rateLimitMock).toHaveBeenCalledWith('register:ip:127.0.0.1', { maxRequests: 50, windowMs: 15 * 60 * 1000 });
+      expect(rateLimitMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('das E-Mail-Limit läuft danach mit der normalisierten Adresse', async () => {
+      rateLimitMock.mockImplementation(async (key: string) => !key.startsWith('register:email:'));
+
+      const res = await POST(makeNextRequest({ ...validBody, email: ' Test@Example.com ' }));
+
+      expect(res.status).toBe(429);
+      expect(rateLimitMock).toHaveBeenCalledWith('register:email:test@example.com', { maxRequests: 5, windowMs: 15 * 60 * 1000 });
+      expect(prismaMock.seller.create).not.toHaveBeenCalled();
+    });
   });
 
   it('returns 500 on DB error', async () => {
@@ -240,6 +323,19 @@ describe('POST /api/register', () => {
     expect(prismaMock.seller.create).toHaveBeenCalledTimes(2);
     // Each retry allocates a fresh id via the atomic counter rather than recomputing from a scan
     expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(2);
+  });
+
+  // Nach dem letzten Versuch fiel die sellerId-Kollision in den äußeren catch, der jedes
+  // P2002 als „E-Mail bereits registriert" meldete – für eine Adresse, die es nicht gab.
+  it('meldet erschöpfte sellerId-Versuche nicht als vergebene E-Mail', async () => {
+    prismaMock.seller.findUnique.mockResolvedValue(null);
+    prismaMock.seller.create.mockRejectedValue({ code: 'P2002', meta: { target: ['sellerId'] } });
+    const res = await POST(makeNextRequest(validBody));
+    expect(res.status).toBe(503);
+    const { error } = await res.json();
+    expect(error).not.toMatch(/E-Mail/);
+    expect(error).toMatch(/erneut/);
+    expect(prismaMock.seller.create).toHaveBeenCalledTimes(5);
   });
 
   it('returns 400 when P2002 collision is on the email field', async () => {

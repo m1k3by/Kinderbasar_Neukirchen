@@ -8,7 +8,7 @@ Web-Anwendung für die Verwaltung von Verkäufern, Helfern und dem Kassenbetrieb
 
 ### Verkäufer
 - Registrierung mit permanenter Verkäufernummer (sellerId)
-- Verkäuferstatus aktivieren/deaktivieren
+- Teilnahme pro Basar an- und abmelden (einen kontoweiten Verkäuferstatus gibt es nicht)
 - Artikel anlegen pro Basar (Beschreibung, Größe, Preis, Zielgruppe: Junge/Mädchen/Unisex)
 - Druckbare Etiketten mit QR-Code – **stabil über mehrere Basare**, kein Neudruck bei Wiederverwendung (→ [Etiketten & PDF-Druck](#etiketten--pdf-druck))
 - Artikel aus vorherigem Basar ins Archiv übernehmen
@@ -16,7 +16,7 @@ Web-Anwendung für die Verwaltung von Verkäufern, Helfern und dem Kassenbetrieb
 - Passwort selbst ändern / zurücksetzen per E-Mail
 
 ### Mitarbeiter / Helfer
-- Helferstatus aktivieren/deaktivieren
+- Rolle selbst umstellen (Verkäufer ↔ Mitarbeiter, Karte „Meine Rolle“ im Verkäuferbereich)
 - Aufgaben (Schichten) eintragen, Kuchenliste pflegen
 - Kassierer-Rolle: QR-Scanner, Warenkorb, Rückgeldrechner, Offline-Modus mit automatischer Synchronisierung
 
@@ -87,12 +87,16 @@ Die technische Spezifikation dazu: **[docs/spec-etiketten-pdf.md](docs/spec-etik
 
 ## Lokale Installation
 
-> Benötigt eine PostgreSQL-Datenbank. Ohne `.env` schlägt `npm run dev` fehl.
+> Benötigt eine **eigene, lokale** PostgreSQL-Datenbank. Ohne `.env` schlägt `npm run dev` fehl.
+>
+> ⚠️ **Die Datenbank-URLs in `.env` nie auf die Produktivdatenbank setzen.** `npm run dev`,
+> `npm run build` und alle `prisma`-Befehle schreiben in die Datenbank aus `.env`.
+> `npm run build` führt dabei `prisma migrate deploy` aus (`package.json`, Skript `build`).
 
 ```bash
 npm install
-copy .env.example .env   # Werte eintragen (siehe unten)
-npx prisma db push
+copy .env.example .env   # Werte eintragen (siehe unten), DB-URLs auf die lokale Datenbank
+npx prisma db push       # nur lokal: `migrate deploy` scheitert auf einer leeren Datenbank (42P01), solange die Baseline-Migration fehlt
 npm run dev
 ```
 
@@ -116,7 +120,6 @@ SMTP_PASS=mailjetSecretKey
 MAIL_FROM=Kinderbasar Neukirchen <deine@email.de>
 
 JWT_SECRET=zufaelligerGeheimstring
-MAX_SELLERS=200
 ```
 
 ---
@@ -127,12 +130,9 @@ MAX_SELLERS=200
 2. Vercel → **New Project** → Repository importieren
 3. **Storage → Create Database → Postgres** anlegen (DB-Variablen werden automatisch gesetzt)
 4. Restliche Umgebungsvariablen in Project Settings → Environment Variables eintragen
-5. Nach erstem Deploy:
-   ```bash
-   npx vercel link
-   vercel env pull .env.local
-   npx prisma migrate deploy
-   ```
+5. Deployen. Die Migrationen laufen im Vercel-Build (`npm run build` ruft `prisma migrate deploy` auf).
+   Die Produktiv-Variablen nicht mit `vercel env pull` nach `.env` oder `.env.local` holen:
+   Danach arbeitet jeder lokale Befehl gegen die Produktion.
 
 > ⚠️ **Für Produktivdatenbanken `prisma migrate deploy` verwenden, nicht `prisma db push`.**
 > `db push` gleicht nur das Tabellenschema ab und führt die Migrations-SQL **nicht** aus. Alles,
@@ -144,12 +144,14 @@ MAX_SELLERS=200
 
 ## Nützliche Befehle
 
+Alle Befehle mit Datenbankzugriff arbeiten gegen die Datenbank aus `.env` – nur mit lokaler Datenbank ausführen.
+
 ```bash
 npx prisma studio     # Datenbank-UI
 npx prisma db push       # Schema-Änderungen anwenden – nur lokal, siehe Warnung oben
-npx prisma migrate deploy # Migrationen produktiv ausführen
+npx prisma migrate deploy # Migrationen ausführen (produktiv läuft das im Vercel-Build)
 npx prisma generate   # Prisma Client neu generieren
-npm run build         # Production Build testen
+npx tsc --noEmit      # Typprüfung ohne Datenbank; statt `npm run build`, der migriert
 vercel --prod         # Manueller Deploy
 ```
 

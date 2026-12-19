@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, useEffect, use, Fragment } from 'react';
-import Link from 'next/link';
 import Header from '../../../components/Header';
+import { fmt, fmtPercent } from '../../../lib/money';
 import { getNavLinks, basarsAdminActiveKey, type NavUser } from '../../../lib/navLinks';
 import BasarFormFields, { EMPTY_BASAR_FORM, basarFormFromApi, type BasarFormState } from '../BasarFormFields';
 import { matchesParticipantFilter, matchesSheetSet, type ParticipantFilter, type SheetSet } from '../../../lib/participation';
@@ -43,7 +43,7 @@ interface Basar {
    * `?? 0` aus einer entfernten Projektion wortlos eine 0 – genau der Fall, der
    * /admin/tasks monatelang „0 / 8 Helfer" anzeigen liess (siehe CLAUDE.md).
    */
-  _count: { basarSellers: number; sales: number };
+  _count: { basarSellers: number };
 }
 
 interface BasarSellerEntry {
@@ -131,10 +131,6 @@ interface Cancellation {
   cancelledByName: string | null;
   soldAt: string;
   cancelledAt: string | null;
-}
-
-function fmt(n: number) {
-  return `${n.toFixed(2).replace('.', ',')} €`;
 }
 
 function dateTime(iso: string) {
@@ -362,7 +358,10 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
   const { id } = use(params);
   const [basar, setBasar] = useState<Basar | null>(null);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
+  // Fehlgeschlagene Abfragen zeigen einen Fehler, nicht den Leerzustand ("nicht gefunden", "keine …").
+  const [basarLoadFailed, setBasarLoadFailed] = useState(false);
+  const [statsLoadFailed, setStatsLoadFailed] = useState(false);
+  const [message, setMessage] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
   const [search, setSearch] = useState('');
   const [participantFilter, setParticipantFilter] = useState<ParticipantFilter>('all');
   const [hideOrga, setHideOrga] = useState(false);
@@ -372,12 +371,18 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
   const [expandedCashier, setExpandedCashier] = useState<string | null>(null);
   const [cashierTx, setCashierTx] = useState<Record<string, Transaction[]>>({});
   const [cashierTxLoading, setCashierTxLoading] = useState<Record<string, boolean>>({});
+  const [cashierTxLoadFailed, setCashierTxLoadFailed] = useState<Record<string, boolean>>({});
+  // Die Route liefert Vorgänge seitenweise: nextCursor null = keine weitere Seite,
+  // totalCount = Zahl aller Vorgänge des Kassierers (summary.bons).
+  const [cashierTxPaging, setCashierTxPaging] = useState<Record<string, { nextCursor: string | null; totalCount: number }>>({});
   // Zwei getrennte Suchfelder – nur so lässt sich nach Kassierer UND Artikel zugleich
   // filtern (siehe app/api/basars/[id]/transactions/route.ts).
   const [txArticleSearch, setTxArticleSearch] = useState('');
   const [txCashierSearch, setTxCashierSearch] = useState('');
   const [txSearchResults, setTxSearchResults] = useState<Transaction[] | null>(null);
   const [txSearchLoading, setTxSearchLoading] = useState(false);
+  const [txSearchFailed, setTxSearchFailed] = useState(false);
+  const [txSearchHasMore, setTxSearchHasMore] = useState(false);
   const [txError, setTxError] = useState('');
   const [cancellations, setCancellations] = useState<Cancellation[] | null>(null);
   const [cancellationsOpen, setCancellationsOpen] = useState(false);
@@ -406,25 +411,36 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
 
   async function loadBasar() {
     setLoading(true);
+    setBasarLoadFailed(false);
     try {
       const res = await fetch(`/api/basars/${id}`);
       if (res.ok) {
         const data = await res.json();
         setBasar(data);
         setForm(basarFormFromApi(data));
+      } else if (res.status !== 404) {
+        setBasarLoadFailed(true);
       }
+    } catch {
+      setBasarLoadFailed(true);
     } finally {
       setLoading(false);
     }
+  }
+
+  async function loadStats() {
+    const res = await fetch(`/api/basars/${id}/stats`);
+    if (!res.ok) throw new Error(`GET /api/basars/${id}/stats: ${res.status}`);
+    setStats(await res.json());
   }
 
   function handleTabChange(t: 'overview' | 'sellers' | 'stats') {
     setTab(t);
     if (t === 'stats' && !stats && !statsLoading) {
       setStatsLoading(true);
-      fetch(`/api/basars/${id}/stats`)
-        .then(res => res.ok ? res.json() : null)
-        .then(data => { if (data) setStats(data); })
+      setStatsLoadFailed(false);
+      loadStats()
+        .catch(() => setStatsLoadFailed(true))
         .finally(() => setStatsLoading(false));
     }
   }
@@ -444,25 +460,36 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
       const params = new URLSearchParams();
       if (article) params.set('article', article);
       if (cashier) params.set('cashier', cashier);
+      setTxSearchFailed(false);
       fetch(`/api/basars/${id}/transactions?${params.toString()}`)
-        .then(res => res.ok ? res.json() : null)
-        .then(data => setTxSearchResults(data ? data.transactions : []))
+        .then(res => res.ok ? res.json() : Promise.reject(new Error(`transactions: ${res.status}`)))
+        .then(data => { setTxSearchResults(data.transactions); setTxSearchHasMore(data.nextCursor !== null); })
+        .catch(() => setTxSearchFailed(true))
         .finally(() => setTxSearchLoading(false));
     }, 300);
     return () => clearTimeout(timer);
   }, [txArticleSearch, txCashierSearch, id]);
 
+  /** Lädt die erste (cursor null) oder die nächste Seite der Vorgänge eines Kassierers. */
+  function loadCashierTx(key: string, cursor: string | null) {
+    setCashierTxLoading(prev => ({ ...prev, [key]: true }));
+    setCashierTxLoadFailed(prev => ({ ...prev, [key]: false }));
+    const cursorParam = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+    fetch(`/api/basars/${id}/transactions?cashierId=${key}${cursorParam}`)
+      .then(res => res.ok ? res.json() : Promise.reject(new Error(`transactions: ${res.status}`)))
+      .then(data => {
+        setCashierTx(prev => ({ ...prev, [key]: [...(cursor ? prev[key] : []), ...data.transactions] }));
+        setCashierTxPaging(prev => ({ ...prev, [key]: { nextCursor: data.nextCursor, totalCount: data.summary.bons } }));
+      })
+      .catch(() => setCashierTxLoadFailed(prev => ({ ...prev, [key]: true })))
+      .finally(() => setCashierTxLoading(prev => ({ ...prev, [key]: false })));
+  }
+
   function toggleCashier(c: CashierStat) {
     const key = c.cashierId === null ? 'null' : String(c.cashierId);
     if (expandedCashier === key) { setExpandedCashier(null); return; }
     setExpandedCashier(key);
-    if (!cashierTx[key]) {
-      setCashierTxLoading(prev => ({ ...prev, [key]: true }));
-      fetch(`/api/basars/${id}/transactions?cashierId=${key}`)
-        .then(res => res.ok ? res.json() : null)
-        .then(data => { if (data) setCashierTx(prev => ({ ...prev, [key]: data.transactions })); })
-        .finally(() => setCashierTxLoading(prev => ({ ...prev, [key]: false })));
-    }
+    if (!cashierTx[key]) loadCashierTx(key, null);
   }
 
   function loadCancellations() {
@@ -479,26 +506,29 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
     if (next && !cancellations && !cancellationsLoading) loadCancellations();
   }
 
-  function patchTransactions(list: Transaction[], saleId: string): Transaction[] {
+  function patchTransactions(list: Transaction[], saleId: string, isCancelled: boolean): Transaction[] {
     return list.map(t => {
       if (!t.items.some(i => i.saleId === saleId)) return t;
-      const items = t.items.map(i => i.saleId === saleId ? { ...i, isCancelled: true } : i);
+      const items = t.items.map(i => i.saleId === saleId ? { ...i, isCancelled } : i);
       const total = items.filter(i => !i.isCancelled).reduce((sum, i) => sum + i.salePrice, 0);
       return { ...t, items, total };
     });
   }
 
-  // Bestätigung passiert zweistufig in TransactionList – hier kein confirm() mehr.
-  async function handleStorno(saleId: string) {
-    const prevCashierTx = cashierTx;
-    const prevSearchResults = txSearchResults;
-
+  // Setzt nur diese eine Position, auch beim Zurückrollen: ein Schnappschuss von vorher machte
+  // ein parallel laufendes zweites Storno in der Anzeige rückgängig.
+  function markCancelled(saleId: string, isCancelled: boolean) {
     setCashierTx(prev => {
       const next: Record<string, Transaction[]> = {};
-      for (const [key, list] of Object.entries(prev)) next[key] = patchTransactions(list, saleId);
+      for (const [key, list] of Object.entries(prev)) next[key] = patchTransactions(list, saleId, isCancelled);
       return next;
     });
-    setTxSearchResults(prev => prev ? patchTransactions(prev, saleId) : prev);
+    setTxSearchResults(prev => prev ? patchTransactions(prev, saleId, isCancelled) : prev);
+  }
+
+  // Bestätigung passiert zweistufig in TransactionList – hier kein confirm() mehr.
+  async function handleStorno(saleId: string) {
+    markCancelled(saleId, true);
 
     try {
       const res = await fetch(`/api/sales/${saleId}`, { method: 'DELETE' });
@@ -506,17 +536,20 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
         // Storno-Liste ist jetzt veraltet: offen → nachladen, sonst beim nächsten Öffnen.
         if (cancellationsOpen) loadCancellations();
         else setCancellations(null);
+        // Kennzahlen (Verkäufe, Umsatz, Stornos, je Kassierer) ebenso, ohne den Tab neu aufzubauen.
+        loadStats().catch(() => {
+          setTxError('Storno gebucht, die Kennzahlen konnten nicht neu geladen werden – Seite neu laden');
+          setTimeout(() => setTxError(''), 6000);
+        });
       }
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setCashierTx(prevCashierTx);
-        setTxSearchResults(prevSearchResults);
+        markCancelled(saleId, false);
         setTxError(data.error || 'Storno fehlgeschlagen');
         setTimeout(() => setTxError(''), 6000);
       }
     } catch {
-      setCashierTx(prevCashierTx);
-      setTxSearchResults(prevSearchResults);
+      markCancelled(saleId, false);
       setTxError('Storno fehlgeschlagen – Netzwerkfehler');
       setTimeout(() => setTxError(''), 6000);
     }
@@ -532,16 +565,16 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
         body: JSON.stringify(form),
       });
       if (res.ok) {
-        setMessage('Gespeichert');
+        setMessage({ text: 'Gespeichert', kind: 'success' });
         setEditMode(false);
         loadBasar();
       } else {
         const data = await res.json();
-        setMessage(data.error || 'Fehler');
+        setMessage({ text: data.error || 'Fehler', kind: 'error' });
       }
     } finally {
       setSaving(false);
-      setTimeout(() => setMessage(''), 3000);
+      setTimeout(() => setMessage(null), 3000);
     }
   }
 
@@ -557,7 +590,7 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
       body: JSON.stringify({ status: target }),
     });
     if (res.ok) loadBasar();
-    else { const data = await res.json(); setMessage(data.error || 'Fehler'); setTimeout(() => setMessage(''), 4000); }
+    else { const data = await res.json(); setMessage({ text: data.error || 'Fehler', kind: 'error' }); setTimeout(() => setMessage(null), 4000); }
   }
 
   const tabLabels: Record<'overview' | 'sellers' | 'stats', string> = {
@@ -612,7 +645,9 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
   if (!basar) return (
     <div className="min-h-screen bg-gray-50">
       <Header links={getNavLinks(navUser, basarsAdminActiveKey(navUser))} />
-      <div className="text-center py-20 text-red-500">Basar nicht gefunden</div>
+      <div className="text-center py-20 text-red-500">
+        {basarLoadFailed ? 'Basar konnte nicht geladen werden – bitte Seite neu laden' : 'Basar nicht gefunden'}
+      </div>
     </div>
   );
 
@@ -621,8 +656,8 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
       <Header links={getNavLinks(navUser, basarsAdminActiveKey(navUser))} />
       <div className="max-w-5xl mx-auto p-6">
         {message && (
-          <div className={`mb-4 px-4 py-3 rounded-lg font-medium ${message.includes('Fehler') || message.includes('error') ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}`}>
-            {message}
+          <div className={`mb-4 px-4 py-3 rounded-lg font-medium ${message.kind === 'error' ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}`}>
+            {message.text}
           </div>
         )}
 
@@ -700,8 +735,8 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
               // Dieselbe Menge zeigt im Reiter „Verkäufer" der Filter „Aktiv angemeldet" – gleiches
               // Wort an beiden Stellen, damit erkennbar ist, dass es dieselben Personen sind.
               { label: 'Verkäufer aktiv angemeldet', value: basar._count.basarSellers, sub: `von max. ${basar.maxSellers}` },
-              { label: 'Provision', value: `${basar.commissionPercent}%`, sub: '' },
-              { label: 'Gebühr', value: `${Number(basar.entryFee).toFixed(2)} €`, sub: 'Teilnahme' },
+              { label: 'Provision', value: fmtPercent(Number(basar.commissionPercent)), sub: '' },
+              { label: 'Gebühr', value: fmt(Number(basar.entryFee)), sub: 'Teilnahme' },
             ].map(card => (
               <div key={card.label} className="bg-white rounded-xl shadow-sm p-5 text-center">
                 <div className="text-3xl font-bold text-gray-800">{card.value}</div>
@@ -823,6 +858,8 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
           <div>
             {statsLoading ? (
               <div className="text-center py-8 text-gray-400">Laden…</div>
+            ) : statsLoadFailed ? (
+              <div className="text-center py-8 text-red-500">Statistik konnte nicht geladen werden – Reiter erneut öffnen oder Seite neu laden</div>
             ) : !stats || (stats.totals.salesCount === 0 && stats.totals.articlesOffered === 0) ? (
               // Nur ausblenden, wenn es wirklich nichts zu zeigen gibt. Preis- und
               // Größenverteilung beziehen sich auf ANGEBOTENE Artikel und sind gerade
@@ -875,8 +912,17 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
                   <div className="bg-white rounded-xl shadow-sm p-4">
                     {txSearchLoading ? (
                       <div className="text-center py-8 text-gray-400">Suche…</div>
+                    ) : txSearchFailed ? (
+                      <div className="text-center py-8 text-red-500">Suche fehlgeschlagen – bitte erneut versuchen</div>
                     ) : (
-                      <TransactionList transactions={txSearchResults ?? []} onStorno={handleStorno} showCashier />
+                      <>
+                        <TransactionList transactions={txSearchResults ?? []} onStorno={handleStorno} showCashier />
+                        {txSearchHasMore && (
+                          <p className="text-center text-xs text-gray-500 mt-3">
+                            Es gibt weitere Treffer – nur die ersten {txSearchResults?.length} Vorgänge sind gezeigt. Suche eingrenzen.
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
                 ) : (
@@ -925,10 +971,23 @@ export default function AdminBasarDetailPage({ params }: { params: Promise<{ id:
                               {isOpen && (
                                 <tr>
                                   <td colSpan={6} className="px-4 py-3 bg-gray-50">
+                                    {cashierTx[key] && (
+                                      <TransactionList transactions={cashierTx[key]} onStorno={handleStorno} startCollapsed />
+                                    )}
                                     {cashierTxLoading[key] ? (
                                       <div className="text-center py-4 text-gray-400">Laden…</div>
-                                    ) : (
-                                      <TransactionList transactions={cashierTx[key] ?? []} onStorno={handleStorno} startCollapsed />
+                                    ) : cashierTxLoadFailed[key] ? (
+                                      <div className="text-center py-4 text-red-500">
+                                        Vorgänge konnten nicht geladen werden –{' '}
+                                        <button type="button" onClick={() => loadCashierTx(key, cashierTxPaging[key]?.nextCursor ?? null)} className="underline">erneut versuchen</button>
+                                      </div>
+                                    ) : cashierTxPaging[key]?.nextCursor && (
+                                      <div className="text-center mt-3">
+                                        <button type="button" onClick={() => loadCashierTx(key, cashierTxPaging[key].nextCursor)}
+                                          className="px-3 py-1.5 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-100">
+                                          Weitere Vorgänge laden ({cashierTx[key]?.length} von {cashierTxPaging[key].totalCount} gezeigt)
+                                        </button>
+                                      </div>
                                     )}
                                   </td>
                                 </tr>
