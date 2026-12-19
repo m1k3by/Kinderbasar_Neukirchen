@@ -114,7 +114,7 @@ export async function GET(request: Request) {
       : rows;
 
     return NextResponse.json({ sellers, nextCursor });
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET /api/sellers error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Verkäufer' },

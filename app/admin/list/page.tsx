@@ -232,8 +232,8 @@ export default function AdminListPage() {
   const sortedSellers = [...filteredSellers].sort((a, b) => {
     if (!sortField) return 0;
 
-    let aValue: any;
-    let bValue: any;
+    let aValue: string | number;
+    let bValue: string | number;
 
     if (sortField === 'active') {
       // Sort by activity status
@@ -254,8 +254,8 @@ export default function AdminListPage() {
       aValue = a[sortField]?.toLowerCase() || '';
       bValue = b[sortField]?.toLowerCase() || '';
     } else {
-      aValue = a[sortField];
-      bValue = b[sortField];
+      aValue = String(a[sortField]);
+      bValue = String(b[sortField]);
     }
 
     if (aValue < bValue) return sortDirection === 'asc' ? -1 : 1;
@@ -458,7 +458,7 @@ export default function AdminListPage() {
         setMessage('Fehler: ' + data.error);
         setTimeout(() => setMessage(''), 5000);
       }
-    } catch (err) {
+    } catch {
       setMessage('Ein Fehler ist aufgetreten.');
       setTimeout(() => setMessage(''), 5000);
     } finally {
@@ -981,7 +981,7 @@ export default function AdminListPage() {
             <select
               id="filter-role"
               value={filter}
-              onChange={(e) => setFilter(e.target.value as any)}
+              onChange={(e) => setFilter(e.target.value as typeof filter)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="all">Alle</option>
@@ -995,7 +995,7 @@ export default function AdminListPage() {
             <select
               id="filter-participation"
               value={sellerStatusFilter}
-              onChange={(e) => setSellerStatusFilter(e.target.value as any)}
+              onChange={(e) => setSellerStatusFilter(e.target.value as typeof sellerStatusFilter)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="all">Alle</option>
@@ -1009,7 +1009,7 @@ export default function AdminListPage() {
             <select
               id="filter-active"
               value={activeFilter}
-              onChange={(e) => setActiveFilter(e.target.value as any)}
+              onChange={(e) => setActiveFilter(e.target.value as typeof activeFilter)}
               className="w-full sm:w-auto p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="all">Alle</option>
@@ -1094,7 +1094,7 @@ export default function AdminListPage() {
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
                 {sortedSellers.length > 0 ? (
-                  sortedSellers.map((seller, idx) => (
+                  sortedSellers.map((seller) => (
                     <tr key={seller.sellerId} className="hover:bg-gray-50">
                       <td className="px-2 py-2 whitespace-nowrap text-sm font-mono text-gray-900">
                         {seller.sellerId}

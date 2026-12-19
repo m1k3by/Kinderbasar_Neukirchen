@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import Header from '../components/Header';
 import { dateForWeekday, pickDefaultBasarId } from '../lib/basarWindows';
 import { getNavLinks } from '../lib/navLinks';
@@ -71,7 +72,7 @@ export default function AdminPage() {
         const defaultId = pickDefaultBasarId(relevant);
         setHelferlisteBasarId(defaultId);
         if (!defaultId) setLoading(false);
-      } catch (err) {
+      } catch {
         setError('Fehler beim Laden der Daten');
         setLoading(false);
       }
@@ -95,7 +96,7 @@ export default function AdminPage() {
 
         setTasks(await tasksRes.json());
         setCakes(await cakesRes.json());
-      } catch (err) {
+      } catch {
         setError('Fehler beim Laden der Daten');
       } finally {
         setLoading(false);
@@ -151,12 +152,12 @@ export default function AdminPage() {
               Basare anlegen, Artikel-Kasse betreiben, Abrechnungen erstellen.
             </p>
           </div>
-          <a
+          <Link
             href="/admin/basars"
             className="flex-shrink-0 px-6 py-3 bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-bold rounded-xl transition-colors shadow-sm"
           >
             Zu den Basaren →
-          </a>
+          </Link>
         </div>
 
         {/* Hilfe-Assistent Card */}

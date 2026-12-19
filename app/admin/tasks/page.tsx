@@ -133,8 +133,8 @@ export default function TasksManagementPage() {
       setFormData({ title: '', day: '', timeFrom: '', timeTo: '', capacity: 10 });
       setShowForm(false);
       fetchTasks();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create task');
     } finally {
       setCreating(false);
     }
@@ -155,8 +155,8 @@ export default function TasksManagementPage() {
       }
 
       fetchTasks();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete task');
       console.error(err);
     }
   };
@@ -180,8 +180,8 @@ export default function TasksManagementPage() {
       alert(data.message);
       setShowClearSignupsConfirm(false);
       fetchTasks(); // Reload tasks to show updated signup counts
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Fehler beim Löschen');
       setShowClearSignupsConfirm(false);
     }
   };
@@ -204,8 +204,8 @@ export default function TasksManagementPage() {
       setError('');
       alert(data.message);
       setShowClearCakesConfirm(false);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Fehler beim Löschen');
       setShowClearCakesConfirm(false);
     }
   };
@@ -246,8 +246,8 @@ export default function TasksManagementPage() {
 
       cancelEditing();
       fetchTasks();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update task');
     }
   };
 

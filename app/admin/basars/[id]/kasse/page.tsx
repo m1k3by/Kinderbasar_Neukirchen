@@ -31,6 +31,18 @@ interface PendingTransaction {
   reviewReason?: string;
 }
 
+// Ein Eintrag aus GET /api/basars/:id/scan-cache (price kommt als Decimal-String).
+type ScanCacheArticle = {
+  id: string;
+  title: string;
+  sizeLabel: string | null;
+  price: string;
+  sellerId: number;
+  sellerName: string;
+  qrCode: string;
+  status: 'AVAILABLE' | 'SOLD';
+};
+
 type SoundKind = 'scan' | 'kasse';
 
 const PENDING_SYNC_RETRY_MS = 60_000;
@@ -157,7 +169,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
     setTimeout(() => setScanFlash(null), durationMs);
     playScanError();
   }
-  const scannerRef = useRef<any>(null);
+  const scannerRef = useRef<import('html5-qrcode').Html5Qrcode | null>(null);
   // Wartezeit nach einem Treffer – hängt davon ab, wie teuer das Dekodieren auf diesem
   // Gerät ist (siehe app/lib/scannerConfig.ts).
   const tuningRef = useRef<ScannerTuning | null>(null);
@@ -173,7 +185,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
 
   function getAudioCtx(): AudioContext {
     if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+      audioCtxRef.current = new (window.AudioContext || (window as typeof window & { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
     }
     // iOS startet den Kontext außerhalb einer Nutzergeste „suspended“ – stumm.
     if (audioCtxRef.current.state === 'suspended') void audioCtxRef.current.resume();
@@ -325,7 +337,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       if (res.status === 401) setSessionExpired(true);
       if (!res.ok) return;
       const data = await res.json();
-      const articles: Array<Omit<ScannedArticle, 'salePrice'>> = (data.articles ?? []).map((a: any) => ({
+      const articles: Array<Omit<ScannedArticle, 'salePrice'>> = (data.articles ?? []).map((a: ScanCacheArticle) => ({
         id: a.id,
         title: a.title,
         sizeLabel: a.sizeLabel ?? undefined,
@@ -429,10 +441,10 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
           if (resumeDelay > 0) await new Promise(r => setTimeout(r, resumeDelay));
           try { await scanner.resume(); } catch { /* ignore */ }
         },
-        (_error: any) => { /* ignore frequent scan errors */ }
+        () => { /* ignore frequent scan errors */ }
       );
-    } catch (err: any) {
-      setScannerError('Kamera nicht verfügbar: ' + (err?.message || String(err)));
+    } catch (err) {
+      setScannerError('Kamera nicht verfügbar: ' + ((err instanceof Error && err.message) || String(err)));
       setScanning(false);
     }
   }
@@ -653,7 +665,7 @@ export default function KassePage({ params }: { params: Promise<{ id: string }> 
       if (res.ok) {
         kassierTxIdRef.current = null;
         const data = await res.json();
-        const failedCount = data.results.filter((r: any) => r.error).length;
+        const failedCount = data.results.filter((r: { success?: boolean; error?: string }) => r.error).length;
         // results[i] gehört zu cart[i]; ins Banner kommen nur die gebuchten Positionen.
         const booked = cart.filter((_, idx) => !data.results[idx]?.error);
         if (booked.length > 0) {

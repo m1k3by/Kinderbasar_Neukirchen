@@ -45,8 +45,8 @@ export default function RegisterEmployeePage() {
       setSuccess(`Registrierung erfolgreich! Ihre Verkäufer-Nummer: ${data.sellerId}. Login-Daten wurden per E-Mail versendet.`);
       setFormData({ email: '', firstName: '', lastName: '' });
       setAgbAccepted(false);
-    } catch (err: any) {
-      const errorMessage = err.message;
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Ein Fehler ist aufgetreten';
       
       // Zeige Link zum Passwort-Reset bei bereits registrierter E-Mail
       if (errorMessage.includes('bereits registriert') || errorMessage.includes('already registered')) {

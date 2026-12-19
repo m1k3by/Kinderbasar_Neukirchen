@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
       message: `Rolle wurde geändert zu ${updatedSeller.isEmployee ? 'Mitarbeiter' : 'Verkäufer'}`
         + (orgaRemoved ? ' – Orga-Kennzeichen wurde dabei entfernt' : '')
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST /api/admin/toggle-employee-status error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Ändern der Rolle' },

@@ -60,7 +60,7 @@ export async function GET(request: Request) {
     // Die Registrierung ist offen: fremde Nummern gehen nicht an Verkäufer, nur ob es der
     // eigene Kuchen ist.
     return NextResponse.json(cakes.map(({ id, cakeName, sellerId }) => ({ id, cakeName, mine: sellerId === auth.sellerId })));
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Kuchen' },
@@ -123,7 +123,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json(cake);
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Erstellen des Kuchens' },
@@ -165,7 +165,7 @@ export async function PUT(request: Request) {
     });
 
     return NextResponse.json(cake);
-  } catch (error: any) {
+  } catch (error) {
     console.error('PUT /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Aktualisieren des Kuchens' },
@@ -200,7 +200,7 @@ export async function DELETE(request: Request) {
     await prisma.cake.delete({ where: { id } });
 
     return NextResponse.json({ success: true });
-  } catch (error: any) {
+  } catch (error) {
     console.error('DELETE /api/cakes error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Löschen des Kuchens' },

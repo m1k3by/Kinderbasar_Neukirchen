@@ -30,7 +30,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     console.log('[PARTICIPATION-RESET]', { basarId, reset: result.count, timestamp: new Date().toISOString() });
 
     return NextResponse.json({ success: true, message: `Teilnahme von ${result.count} Verkäufern wurde zurückgesetzt.` });
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST /api/basars/[id]/participation/reset error:', error);
     return NextResponse.json({ error: 'Fehler beim Zurücksetzen der Teilnahme' }, { status: 500 });
   }

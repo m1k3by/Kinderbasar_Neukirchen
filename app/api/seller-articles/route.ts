@@ -50,12 +50,12 @@ export async function GET(request: Request) {
       },
     });
 
-    const result = sellerArticles.map((sa: any) => {
+    const result = sellerArticles.map((sa) => {
       const articlesInCurrentBasar = basarId
-        ? sa.articles.filter((a: any) => a.basarSeller.basarId === basarId)
+        ? sa.articles.filter((a) => a.basarSeller.basarId === basarId)
         : [];
       const soldPreviously = sa.articles.some(
-        (a: any) => (!basarId || a.basarSeller.basarId !== basarId) && a.status === 'SOLD'
+        (a) => (!basarId || a.basarSeller.basarId !== basarId) && a.status === 'SOLD'
       );
       return {
         id: sa.id,

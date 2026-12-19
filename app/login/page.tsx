@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import Header from '../components/Header';
 
 export default function LoginPage() {
@@ -37,8 +38,8 @@ export default function LoginPage() {
       const target =
         data.role === 'admin' ? '/admin' : data.role === 'seller' ? '/seller' : '/employee';
       window.location.href = target;
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ein Fehler ist aufgetreten');
     } finally {
       setSubmitting(false);
     }
@@ -112,12 +113,12 @@ export default function LoginPage() {
               </div>
             </div>
             <div className="text-right">
-              <a
+              <Link
                 href="/password-reset"
                 className="text-blue-600 hover:text-blue-700 text-sm font-medium"
               >
                 Passwort vergessen?
-              </a>
+              </Link>
             </div>
             <button
               type="submit"

@@ -56,7 +56,7 @@ export async function GET(request: Request) {
     });
 
     return NextResponse.json(tasks);
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Laden der Aufgaben' },
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json(task);
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST /api/tasks error:', error);
 
     return NextResponse.json(
@@ -152,7 +152,7 @@ export async function PUT(request: Request) {
     });
 
     return NextResponse.json(task);
-  } catch (error: any) {
+  } catch (error) {
     console.error('PUT /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Aktualisieren der Aufgabe' },
@@ -191,7 +191,7 @@ export async function DELETE(request: Request) {
     });
 
     return NextResponse.json({ success: true });
-  } catch (error: any) {
+  } catch (error) {
     console.error('DELETE /api/tasks error:', error);
     return NextResponse.json(
       { error: 'Fehler beim Löschen der Aufgabe' },

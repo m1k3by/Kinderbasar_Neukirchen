@@ -1,4 +1,5 @@
 import { NextResponse, NextRequest } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../../lib/prisma';
 import { requireAdmin } from '../../../lib/apiAuth';
 import { normalizeEmail } from '../../../lib/auth';
@@ -135,10 +136,10 @@ export async function PUT(request: NextRequest) {
       }
     });
 
-  } catch (error: any) {
+  } catch (error) {
     console.error('PUT /api/admin/edit-user error:', error, { ip });
 
-    if (error.code === 'P2002') {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       return NextResponse.json(
         { error: 'Diese E-Mail Adresse wird bereits verwendet' },
         { status: 400 }

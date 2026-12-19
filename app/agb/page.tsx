@@ -34,7 +34,7 @@ export default async function AGBPage() {
             <h2 className="text-2xl font-bold mb-4 text-gray-800">1. Geltungsbereich</h2>
             <p className="text-gray-700 leading-relaxed">
               Diese Allgemeinen Geschäftsbedingungen (AGB) gelten für die Teilnahme am Kinderbasar Neukirchen 
-              (nachfolgend "Veranstalter" genannt). Mit der Registrierung erkennen die Verkäufer diese AGB 
+              (nachfolgend &quot;Veranstalter&quot; genannt). Mit der Registrierung erkennen die Verkäufer diese AGB 
               verbindlich an.
             </p>
           </section>

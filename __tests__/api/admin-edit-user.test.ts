@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { adminToken, sellerToken } from '../helpers/tokens';
 
 // ─── next/headers mock ────────────────────────────────────────────────────────
@@ -139,7 +140,9 @@ describe('PUT /api/admin/edit-user', () => {
     cookiesGetMock.mockReturnValue({ value: adminToken() });
     prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234 });
     prismaMock.seller.findFirst.mockResolvedValue(null);
-    prismaMock.seller.update.mockRejectedValue({ code: 'P2002', message: 'Unique constraint' });
+    prismaMock.seller.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint', { code: 'P2002', clientVersion: 'test' })
+    );
     const res = await PUT(makeRequest(validBody));
     expect(res.status).toBe(400);
   });

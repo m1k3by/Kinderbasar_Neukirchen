@@ -55,7 +55,7 @@ export default function PasswordResetConfirmPage({
       } else {
         setError(data.error || 'Ein Fehler ist aufgetreten');
       }
-    } catch (err) {
+    } catch {
       setError('Verbindungsfehler. Bitte versuchen Sie es später erneut.');
     } finally {
       setLoading(false);

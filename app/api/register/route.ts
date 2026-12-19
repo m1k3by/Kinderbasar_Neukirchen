@@ -1,4 +1,5 @@
 import { NextResponse, NextRequest, after } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { generateQR, generateBarcode } from '../../lib/qr';
 import { rateLimit } from '../../lib/rateLimit';
@@ -334,10 +335,10 @@ export async function POST(request: NextRequest) {
       message: 'Registrierung erfolgreich. Bitte prüfen Sie Ihre E-Mails.'
     });
 
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST /api/register error:', error, { email: email?.substring(0, 3) + '***', ip });
 
-    if (error.code === 'P2002') {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       return NextResponse.json(
         { error: 'Diese E-Mail Adresse ist bereits registriert' },
         { status: 400 }
