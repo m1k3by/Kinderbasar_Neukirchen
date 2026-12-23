@@ -94,6 +94,20 @@ export async function rateLimit(identifier: string, config: RateLimitConfig): Pr
   return memoryRateLimit(identifier, config);
 }
 
+/** Gives back one call that `rateLimit` counted for `identifier` under the same `config`. */
+export async function refundRateLimit(identifier: string, config: RateLimitConfig): Promise<void> {
+  if (redis) {
+    // The library has no named refund call: a negative rate skips the limit check and lowers the
+    // count by one.
+    await getLimiter(config).limit(identifier, { rate: -1 });
+    return;
+  }
+  const entry = memoryStore.get(identifier);
+  if (entry && Date.now() <= entry.resetTime && entry.count > 0) {
+    entry.count--;
+  }
+}
+
 let memoryFallbackReported = false;
 
 // In Produktion zählt ohne Upstash jede Instanz für sich, jede Grenze wirkt dann nur scheinbar.

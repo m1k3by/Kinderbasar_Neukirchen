@@ -88,6 +88,61 @@ describe('rateLimit (in-memory fallback – no Upstash env vars configured)', ()
   });
 });
 
+describe('refundRateLimit (in-memory fallback)', () => {
+  const config = { maxRequests: 3, windowMs: 60_000 };
+  let rateLimit: typeof import('@/app/lib/rateLimit').rateLimit;
+  let refundRateLimit: typeof import('@/app/lib/rateLimit').refundRateLimit;
+
+  beforeEach(async () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    vi.resetModules();
+    ({ rateLimit, refundRateLimit } = await import('@/app/lib/rateLimit'));
+  });
+
+  async function expectExactlyMaxRequestsAllowed(key: string) {
+    for (let i = 0; i < config.maxRequests; i++) {
+      expect(await rateLimit(key, config)).toBe(true);
+    }
+    expect(await rateLimit(key, config)).toBe(false);
+  }
+
+  it('gives exactly one call back, for this key only', async () => {
+    await expectExactlyMaxRequestsAllowed('refunded');
+    await expectExactlyMaxRequestsAllowed('other');
+
+    await refundRateLimit('refunded', config);
+
+    expect(await rateLimit('other', config)).toBe(false);
+    expect(await rateLimit('refunded', config)).toBe(true);
+    expect(await rateLimit('refunded', config)).toBe(false);
+  });
+
+  it('gives no credit for an unknown key', async () => {
+    await refundRateLimit('unknown', config);
+
+    await expectExactlyMaxRequestsAllowed('unknown');
+  });
+
+  it('gives no credit when every counted call is already given back', async () => {
+    await rateLimit('empty', config);
+    await refundRateLimit('empty', config);
+    await refundRateLimit('empty', config);
+
+    await expectExactlyMaxRequestsAllowed('empty');
+  });
+
+  it('gives no credit after the window has ended', async () => {
+    vi.useFakeTimers();
+    await rateLimit('ended', config);
+    vi.advanceTimersByTime(config.windowMs + 1);
+
+    await refundRateLimit('ended', config);
+
+    await expectExactlyMaxRequestsAllowed('ended');
+  });
+});
+
 // Ohne Upstash zählt jede Serverless-Instanz für sich: die Grenzen wirken in Produktion dann
 // nur scheinbar. Das soll laut auffallen, ohne Anfragen scheitern zu lassen.
 describe('rateLimit – Produktion ohne Upstash-Variablen', () => {
@@ -129,13 +184,14 @@ describe('rateLimit – Produktion ohne Upstash-Variablen', () => {
 
 describe('rateLimit (Upstash-backed – UPSTASH_REDIS_REST_URL/TOKEN configured)', () => {
   let rateLimit: typeof import('@/app/lib/rateLimit').rateLimit;
+  let refundRateLimit: typeof import('@/app/lib/rateLimit').refundRateLimit;
 
   beforeEach(async () => {
     vi.clearAllMocks();
     process.env.UPSTASH_REDIS_REST_URL = 'https://example.upstash.io';
     process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
     vi.resetModules();
-    ({ rateLimit } = await import('@/app/lib/rateLimit'));
+    ({ rateLimit, refundRateLimit } = await import('@/app/lib/rateLimit'));
   });
 
   afterEach(() => {
@@ -163,5 +219,13 @@ describe('rateLimit (Upstash-backed – UPSTASH_REDIS_REST_URL/TOKEN configured)
     await rateLimit('b', { maxRequests: 10, windowMs: 60_000 });
     // Same (maxRequests, windowMs) pair → the Ratelimit constructor should only run once.
     expect(RatelimitCtor).toHaveBeenCalledTimes(1);
+  });
+
+  it('refundRateLimit gives one call back through a negative rate', async () => {
+    limitMock.mockResolvedValue({ success: true });
+
+    await refundRateLimit('user@example.com', { maxRequests: 5, windowMs: 60_000 });
+
+    expect(limitMock.mock.calls).toEqual([['user@example.com', { rate: -1 }]]);
   });
 });

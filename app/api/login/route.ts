@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../lib/prisma';
 import { createToken, normalizeEmail, sellerIdCookieOptions, sessionCookieOptions } from '../../lib/auth';
-import { rateLimit } from '../../lib/rateLimit';
+import { rateLimit, refundRateLimit } from '../../lib/rateLimit';
 import { env } from '../../lib/env';
 import { getClientIp } from '../../lib/clientIp';
 import bcrypt from 'bcrypt';
@@ -13,7 +13,9 @@ import bcrypt from 'bcrypt';
 const UNKNOWN_ACCOUNT_HASH = '$2b$10$WiVEgb2Zzmw3pKFW5QpYAujxck/1cYTICUJuZDKB6grntsiicgjgG';
 
 // Der Admin ist ein einziges statisches Passwort: das IP-Limit allein ließe es von vielen IPs
-// aus raten. Dieser Schlüssel zählt alle Versuche mit dem Admin-Namen, unabhängig von der IP.
+// aus raten. Dieser Schlüssel zählt die Versuche mit dem Admin-Namen über alle IPs, und zwar vor
+// der Passwortprüfung: sonst kämen parallele Versuche am Limit vorbei. Eine erfolgreiche Anmeldung
+// gibt ihre eigene Zählung zurück, gezählt bleiben also nur Fehlversuche.
 // Preis: während eines Angriffs ist auch der echte Admin bis zu 15 Minuten gesperrt.
 const ADMIN_LOGIN_LIMIT = { maxRequests: 10, windowMs: 15 * 60 * 1000 };
 
@@ -66,6 +68,7 @@ export async function POST(request: Request) {
     }
 
     if (isAdminName && password === env.ADMIN_PASS) {
+      await refundRateLimit('login:admin', ADMIN_LOGIN_LIMIT);
       console.log('[LOGIN] Success: Admin login', { ip });
       const token = createToken({ role: 'admin' });
       const response = NextResponse.json({ success: true, role: 'admin' });

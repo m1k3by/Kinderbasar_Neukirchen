@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextResponse } from 'next/server';
 
 // ─── Prisma mock ────────────────────────────────────────────────────────────
@@ -202,8 +202,8 @@ describe('POST /api/login', () => {
   // Der Admin ist ein einziges statisches Passwort. Ein Limit nur je IP lässt es von vielen
   // IPs aus raten; deshalb zusätzlich ein Schlüssel ohne IP und ein Alarm je Fehlversuch.
   describe('Admin-Anmeldung', () => {
-    // Frische Modulinstanz: der Speicher des Rate-Limits beginnt leer, die Admin-Anmeldungen
-    // der Tests oben zählen nicht mit.
+    // Frische Modulinstanz: der Speicher des Rate-Limits beginnt leer, Fehlversuche anderer
+    // Tests zählen nicht mit.
     async function freshPost() {
       vi.resetModules();
       return (await import('@/app/api/login/route')).POST;
@@ -223,7 +223,7 @@ describe('POST /api/login', () => {
       consoleErrorSpy.mockRestore();
     });
 
-    it('sperrt nach 10 Admin-Versuchen von wechselnden IPs mit 429, auch mit richtigem Passwort', async () => {
+    it('sperrt nach 10 Admin-Fehlversuchen von wechselnden IPs mit 429, auch mit richtigem Passwort', async () => {
       const post = await freshPost();
       prismaMock.seller.findUnique.mockResolvedValue(null);
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -252,6 +252,98 @@ describe('POST /api/login', () => {
 
       expect(res.status).toBe(200);
       consoleErrorSpy.mockRestore();
+    });
+
+    it('erfolgreiche Admin-Anmeldungen sperren nicht: 11 in Folge antworten mit 200', async () => {
+      const post = await freshPost();
+
+      for (let i = 0; i < 11; i++) {
+        expect((await post(makeRequest({ email: 'testadmin', password: 'test-admin-pass' }, '10.6.0.1'))).status).toBe(200);
+      }
+    });
+
+    it('eine erfolgreiche Anmeldung löscht keine Fehlversuche: 9 falsche, 1 richtige, 1 falsche, dann 429', async () => {
+      const post = await freshPost();
+      prismaMock.seller.findUnique.mockResolvedValue(null);
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const loginStatus = async (password: string) =>
+        (await post(makeRequest({ email: 'testadmin', password }, '10.5.0.1'))).status;
+      for (let i = 0; i < 9; i++) {
+        expect(await loginStatus('falsch')).toBe(401);
+      }
+
+      expect(await loginStatus('test-admin-pass')).toBe(200);
+      expect(await loginStatus('falsch')).toBe(401);
+      expect(await loginStatus('test-admin-pass')).toBe(429);
+
+      consoleErrorSpy.mockRestore();
+    });
+
+    describe('wann ein Versuch auf login:admin gezählt und zurückgegeben wird', () => {
+      const adminLoginLimit = { maxRequests: 10, windowMs: 15 * 60 * 1000 };
+      const rateLimitMock = vi.fn();
+      const refundRateLimitMock = vi.fn();
+      const adminKeyCalls = () => rateLimitMock.mock.calls.filter(([key]) => key === 'login:admin');
+
+      beforeEach(() => {
+        rateLimitMock.mockResolvedValue(true);
+        refundRateLimitMock.mockResolvedValue(undefined);
+        vi.doMock('@/app/lib/rateLimit', () => ({ rateLimit: rateLimitMock, refundRateLimit: refundRateLimitMock }));
+      });
+
+      afterEach(() => {
+        vi.doUnmock('@/app/lib/rateLimit');
+        vi.resetModules();
+      });
+
+      it('richtiges Admin-Passwort: 200, einmal gezählt, danach zurückgegeben', async () => {
+        const post = await freshPost();
+
+        const res = await post(makeRequest({ email: 'testadmin', password: 'test-admin-pass' }));
+
+        expect(res.status).toBe(200);
+        expect(adminKeyCalls()).toEqual([['login:admin', adminLoginLimit]]);
+        expect(refundRateLimitMock.mock.calls).toEqual([['login:admin', adminLoginLimit]]);
+      });
+
+      it('falsches Admin-Passwort: 401, einmal gezählt, nicht zurückgegeben', async () => {
+        const post = await freshPost();
+        prismaMock.seller.findUnique.mockResolvedValue(null);
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        const res = await post(makeRequest({ email: 'testadmin', password: 'falsch' }));
+
+        expect(res.status).toBe(401);
+        expect(adminKeyCalls()).toEqual([['login:admin', adminLoginLimit]]);
+        expect(refundRateLimitMock).not.toHaveBeenCalled();
+        consoleErrorSpy.mockRestore();
+      });
+
+      it('gesperrter Schlüssel: 429 auch mit richtigem Passwort, keine Sitzung, nichts zurückgegeben', async () => {
+        const post = await freshPost();
+        rateLimitMock.mockImplementation(async (key: string) => key !== 'login:admin');
+
+        const res = await post(makeRequest({ email: 'testadmin', password: 'test-admin-pass' }));
+
+        expect(res.status).toBe(429);
+        expect(res.cookies.get('token')).toBeUndefined();
+        expect(refundRateLimitMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['richtigem', true, 200],
+        ['falschem', false, 401],
+      ])('Verkäufer-Anmeldung mit %s Passwort berührt den Schlüssel nicht', async (_name, isPasswordValid, status) => {
+        const post = await freshPost();
+        prismaMock.seller.findUnique.mockResolvedValue({ sellerId: 1234, email: 'seller@example.com', password: 'hashed', isEmployee: false, isCashier: false });
+        bcryptCompareMock.mockResolvedValue(isPasswordValid);
+
+        const res = await post(makeRequest({ email: 'seller@example.com', password: 'secret' }));
+
+        expect(res.status).toBe(status);
+        expect(adminKeyCalls()).toEqual([]);
+        expect(refundRateLimitMock).not.toHaveBeenCalled();
+      });
     });
   });
 
